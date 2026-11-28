@@ -46,4 +46,17 @@ enum class Text {
 
 const wchar_t* translate(Language language, Text key);
 
+// Looks up interface text in the language the window currently shows.
+class Translator {
+public:
+    explicit Translator(Language language = Language::english) : language_(language) {}
+    void set_language(Language language) { language_ = language; }
+    Language language() const { return language_; }
+    const wchar_t* code() const { return language_codes[static_cast<std::size_t>(language_)]; }
+    const wchar_t* operator()(Text key) const { return translate(language_, key); }
+
+private:
+    Language language_;
+};
+
 }  // namespace neurovision

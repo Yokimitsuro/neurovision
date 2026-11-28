@@ -30,23 +30,39 @@ target_link_libraries(neurovision_core PUBLIC d3d11 dxgi d3dcompiler windowsapp 
 add_executable(neurovision src/cli/main.cpp)
 target_link_libraries(neurovision PRIVATE neurovision_core shell32)
 
+# The desktop window. Folders under src/desktop: app (window and entry point), views (one class per
+# part of the window), services (capture, AI observer, sharing, notifications), model (session data),
+# ui (Win32 building blocks), text (translations and preferences), dialogs and resources.
 add_executable(neurovision_ui WIN32
-    src/desktop/alerts.cpp
-    src/desktop/capture_ui.cpp
-    src/desktop/desktop_ui.cpp
-    src/desktop/history.cpp
-    src/desktop/language_ui.cpp
-    src/desktop/layout.cpp
-    src/desktop/locale.cpp
-    src/desktop/preferences.cpp
-    src/desktop/resources.rc
-    src/desktop/source_picker.cpp
-    src/desktop/text_format.cpp
+    src/desktop/app/main.cpp
+    src/desktop/app/main_window.cpp
+    src/desktop/dialogs/source_picker.cpp
+    src/desktop/model/session_record.cpp
+    src/desktop/resources/resources.rc
+    src/desktop/services/assistant_controller.cpp
+    src/desktop/services/capture_session.cpp
+    src/desktop/services/notifications.cpp
+    src/desktop/services/sharing.cpp
+    src/desktop/services/update_queue.cpp
+    src/desktop/text/locale.cpp
+    src/desktop/text/preferences.cpp
+    src/desktop/text/text_format.cpp
+    src/desktop/ui/controls.cpp
+    src/desktop/ui/painting.cpp
+    src/desktop/ui/theme.cpp
+    src/desktop/views/alerts_view.cpp
+    src/desktop/views/connections_view.cpp
+    src/desktop/views/event_text.cpp
+    src/desktop/views/header_bar.cpp
+    src/desktop/views/memory_view.cpp
+    src/desktop/views/source_panel.cpp
+    src/desktop/views/timeline_view.cpp
+    src/desktop/views/view_tabs.cpp
     src/integrations/assistant_process.cpp
 )
 target_link_libraries(neurovision_ui PRIVATE neurovision_core comctl32 comdlg32 shell32 dwmapi)
 target_include_directories(neurovision_ui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/assets")
-set_source_files_properties(src/desktop/resources.rc PROPERTIES
+set_source_files_properties(src/desktop/resources/resources.rc PROPERTIES
     OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/neurovision.ico")
 set_target_properties(neurovision_ui PROPERTIES OUTPUT_NAME NeuroVisionApp)
 
@@ -75,13 +91,16 @@ add_test(NAME camera_motion COMMAND neurovision_selftest --camera)
 add_test(NAME scene_timeline COMMAND neurovision_selftest --scenes)
 add_test(NAME reader_recovery COMMAND neurovision_selftest --reader)
 set_tests_properties(reader_recovery PROPERTIES TIMEOUT 40)
-add_executable(language_preferences_test tests/language_preferences.cpp src/desktop/preferences.cpp)
+add_executable(language_preferences_test tests/language_preferences.cpp src/desktop/text/preferences.cpp)
 target_link_libraries(language_preferences_test PRIVATE neurovision_core)
 add_test(NAME language_preferences COMMAND language_preferences_test)
 add_executable(timeline_rows_test tests/timeline_rows.cpp)
 target_include_directories(timeline_rows_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(timeline_rows_test PRIVATE cxx_std_20)
 add_test(NAME timeline_rows COMMAND timeline_rows_test)
+add_executable(session_record_test tests/session_record.cpp src/desktop/model/session_record.cpp)
+target_link_libraries(session_record_test PRIVATE neurovision_core)
+add_test(NAME session_record COMMAND session_record_test)
 add_executable(read_only_text_test tests/read_only_text.cpp)
 target_link_libraries(read_only_text_test PRIVATE neurovision_core comctl32)
 add_test(NAME read_only_text COMMAND read_only_text_test)

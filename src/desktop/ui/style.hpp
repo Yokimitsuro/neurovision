@@ -32,6 +32,10 @@ inline constexpr int tab_gap = 10;
 inline constexpr int tab_height = 39;
 inline constexpr int button_radius = 13;
 inline constexpr int card_radius = 18;
+inline constexpr int regular_font_size = 15;
+inline constexpr int heading_font_size = 17;
+inline constexpr int display_font_size = 34;
+inline constexpr int text_view_margin = 9;  // Inner padding of the read-only text panes.
 
 inline constexpr COLORREF background = RGB(235, 241, 247);
 inline constexpr COLORREF header_color = RGB(15, 27, 48);

@@ -1,4 +1,4 @@
-#include "desktop/preferences.hpp"
+#include "desktop/text/preferences.hpp"
 
 namespace neurovision::desktop {
 namespace {

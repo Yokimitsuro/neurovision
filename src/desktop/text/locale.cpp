@@ -1,4 +1,4 @@
-#include "desktop/locale.hpp"
+#include "desktop/text/locale.hpp"
 
 namespace neurovision {
 namespace {

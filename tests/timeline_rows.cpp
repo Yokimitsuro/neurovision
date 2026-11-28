@@ -1,4 +1,4 @@
-#include "desktop/timeline_rows.hpp"
+#include "desktop/model/timeline_rows.hpp"
 
 #include <iostream>
 

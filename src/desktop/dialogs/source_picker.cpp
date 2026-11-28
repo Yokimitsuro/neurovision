@@ -1,5 +1,6 @@
-#include "desktop/source_picker.hpp"
+#include "desktop/dialogs/source_picker.hpp"
 
+#include <commdlg.h>
 #include <dwmapi.h>
 #include <windowsx.h>
 
@@ -230,6 +231,26 @@ LRESULT CALLBACK overlay_proc(HWND overlay, UINT message, WPARAM wparam, LPARAM 
 }
 
 }  // namespace
+
+std::optional<std::filesystem::path> choose_video(HWND owner, Language language) {
+    std::wstring path(32768, L'\0');
+    auto filter = std::wstring(translate(language, Text::video_filter));
+    filter.push_back(L'\0');
+    filter += L"*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv";
+    filter.push_back(L'\0');
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = filter.c_str();
+    dialog.lpstrFile = path.data();
+    dialog.nMaxFile = static_cast<DWORD>(path.size());
+    dialog.lpstrTitle = translate(language, Text::open_video);
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&dialog)) {
+        return std::nullopt;
+    }
+    return std::filesystem::path(path.c_str());
+}
 
 std::optional<WindowTarget> choose_window(HWND owner, Language language) {
     auto windows = capturable_windows();

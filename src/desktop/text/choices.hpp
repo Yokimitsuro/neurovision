@@ -1,6 +1,6 @@
 #pragma once
 
-#include "desktop/locale.hpp"
+#include "desktop/text/locale.hpp"
 #include "integrations/assistant_process.hpp"
 #include "session/session.hpp"
 

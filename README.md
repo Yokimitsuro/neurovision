@@ -153,7 +153,12 @@ El observador local usa los pesos Qwen3‑VL 2B Instruct GGUF y llama.cpp para V
 
 | Carpeta | Responsabilidad |
 | --- | --- |
-| `src/desktop/` | Ventana, diseño, idiomas, preferencias y vistas de cronología y avisos. |
+| `src/desktop/app/` | Ventana principal: recibe los mensajes de Windows y coordina vistas y servicios. |
+| `src/desktop/views/` | Una clase por parte de la ventana: cabecera, barra lateral, pestañas, cronología, memoria, avisos IA y conexiones. |
+| `src/desktop/services/` | Sesión de captura, observador de IA, compartición MCP, notificaciones y cola de mensajes entre hilos. |
+| `src/desktop/model/` | Datos de la sesión (filas de la cronología y memoria de texto), probados sin ventana. |
+| `src/desktop/ui/` | Piezas Win32 comunes: estilo, escala DPI, fuentes, creación y dibujo de controles. |
+| `src/desktop/text/`, `dialogs/`, `resources/` | Traducciones y preferencias, selectores de fuente e icono. |
 | `src/capture/` | Captura de pantalla, ventanas, vídeo y cámaras. |
 | `src/session/` | Coordina la captura, el análisis y la publicación de cada observación. |
 | `src/vision/` | Detección de cambios y movimiento, OCR y memoria local. |
