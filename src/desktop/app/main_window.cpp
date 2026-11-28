@@ -430,6 +430,10 @@ bool MainWindow::apply_capture_update(SessionUpdate& update) {
         assistant_.push_detail(*detail);
         return false;
     }
+    if (const auto* keyframe = std::get_if<Keyframe>(&update)) {
+        sharing_.images().remember(*keyframe);
+        return false;
+    }
     if (const auto* reader = std::get_if<ReaderStatus>(&update)) {
         capture_.reader_changed(*reader);
         return true;

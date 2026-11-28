@@ -1,6 +1,7 @@
 #include "session/session.hpp"
 #include "capture/camera_capture.hpp"
 #include "capture/video_file.hpp"
+#include "vision/keyframes.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -90,7 +91,7 @@ void analyze_image(CameraDetector& camera, SceneDetector& scene, Milliseconds ti
 
 // Answers the newest focus request from the latest source image, at full resolution when it fits.
 void serve_focus(const FocusPort& port, const TextureDelta& source, AreaSampler& sampler, Milliseconds time,
-                 DXGI_MODE_ROTATION rotation) {
+                 DXGI_MODE_ROTATION rotation, const SourcePlace& place) {
     if (!port.next || !port.answer || !source.latest_view()) {
         return;  // Before the first image a request stays pending.
     }
@@ -98,13 +99,13 @@ void serve_focus(const FocusPort& port, const TextureDelta& source, AreaSampler&
     if (!request) {
         return;
     }
-    const auto area = focus_area(request->region, request->max_edge, source.width(), source.height());
-    if (!area) {
-        port.answer(*request, Rect{0, 0, source.width(), source.height()}, VisualFrame{time, 0, 0, rotation, {}});
-        return;
+    FocusReply reply{Rect{0, 0, source.width(), source.height()}, VisualFrame{time, 0, 0, rotation, {}},
+                     source.width(), source.height(), place};
+    if (const auto area = focus_area(request->region, request->max_edge, source.width(), source.height())) {
+        reply.region = area->region;
+        reply.image = sampler.sample(source.latest_view(), area->region, area->width, area->height, time, rotation);
     }
-    port.answer(*request, area->region,
-                sampler.sample(source.latest_view(), area->region, area->width, area->height, time, rotation));
+    port.answer(*request, reply);
 }
 
 std::unique_ptr<RegionReader> make_reader(bool read_text, const SessionSink& sink) {
@@ -117,8 +118,10 @@ std::unique_ptr<RegionReader> make_reader(bool read_text, const SessionSink& sin
 
 class VisualPipeline {
 public:
-    VisualPipeline(const Gpu& gpu, Perception& perception, RegionReader* reader, const SessionSink& sink)
-        : detector_(gpu), readback_(gpu), detail_(gpu), perception_(perception), reader_(reader), sink_(sink) {}
+    VisualPipeline(const Gpu& gpu, Perception& perception, RegionReader* reader, const SessionSink& sink,
+                   SourcePlace place = {})
+        : detector_(gpu), readback_(gpu), detail_(gpu), perception_(perception), reader_(reader), sink_(sink),
+          place_(place) {}
 
     void frame(ID3D11Texture2D* texture, Milliseconds time, DXGI_MODE_ROTATION rotation,
                SourceKind kind, Milliseconds duration, bool detail_enabled) {
@@ -132,7 +135,7 @@ public:
         if (changes.empty()) {
             send_events(perception_.interrupt(time), sink_);
             attention_ = Attention{};
-            sink_(SourceInfo{time, detector_.width(), detector_.height(), rotation, kind, duration});
+            sink_(SourceInfo{time, detector_.width(), detector_.height(), rotation, kind, duration, place_});
             return;
         }
         for (const auto& event : perception_.observe(time, detector_.width(), detector_.height(), changes)) {
@@ -152,6 +155,7 @@ public:
     }
 
     const TextureDelta& texture() const { return detector_; }
+    const SourcePlace& place() const { return place_; }
 
     void collect_detail(Milliseconds time, bool enabled) {
         if (!enabled) {
@@ -170,13 +174,27 @@ private:
     Perception& perception_;
     RegionReader* reader_;
     const SessionSink& sink_;
+    SourcePlace place_;
 };
+
+// Adds a picture of the whole source to the visual memory when the picker finds the image changed enough.
+void remember(KeyframePicker& picker, const VisualPermission& memory, const CameraImage& image,
+              const TextureDelta& source, AreaSampler& sampler, Milliseconds time, DXGI_MODE_ROTATION rotation,
+              const SessionSink& sink) {
+    if (!memory || !memory() || !source.latest_view() || !picker.due(time, image)) {
+        return;
+    }
+    if (const auto area = focus_area(Rect{}, keyframe_max_edge, source.width(), source.height())) {
+        sink(Keyframe{sampler.sample(source.latest_view(), area->region, area->width, area->height, time, rotation)});
+    }
+}
 
 class LiveFrames {
 public:
     LiveFrames(const Gpu& gpu, Perception& perception, RegionReader* reader, CameraDetector& camera,
-               SceneDetector& scene, const SessionSink& sink)
-        : visual_(gpu, perception, reader, sink), sampler_(gpu), focus_(gpu), camera_(camera), scene_(scene), sink_(sink) {}
+               SceneDetector& scene, const SessionSink& sink, SourcePlace place = {})
+        : visual_(gpu, perception, reader, sink, place), sampler_(gpu), focus_(gpu), camera_(camera), scene_(scene),
+          sink_(sink) {}
 
     void frame(ID3D11Texture2D* texture, Milliseconds time, DXGI_MODE_ROTATION rotation, SourceKind kind, bool detail_enabled) {
         visual_.frame(texture, time, rotation, kind, 0, detail_enabled);
@@ -184,7 +202,7 @@ public:
     }
 
     void tick(Milliseconds time, DXGI_MODE_ROTATION rotation, const VisualSharing& sharing, bool detail_enabled) {
-        serve_focus(sharing.focus, visual_.texture(), focus_, time, rotation);
+        serve_focus(sharing.focus, visual_.texture(), focus_, time, rotation, visual_.place());
         const auto& share_frames = sharing.frames;
         if (time >= next_sample_ && (dirty_ || last_sample_)) {
             if (dirty_) {
@@ -196,6 +214,7 @@ public:
                 last_sample_ = std::move(frame);
                 last_image_ = camera_image(*last_sample_);
                 dirty_ = false;
+                remember(keyframes_, sharing.memory, last_image_, visual_.texture(), focus_, time, rotation, sink_);
             }
             last_sample_->time = time;
             analyze_image(camera_, scene_, time, last_image_, sink_);
@@ -218,6 +237,7 @@ private:
     const SessionSink& sink_;
     std::optional<VisualFrame> last_sample_;
     CameraImage last_image_;
+    KeyframePicker keyframes_;
     Milliseconds next_sample_ = 0;
     bool dirty_ = false;
 };
@@ -242,7 +262,8 @@ void observe_monitor(const Monitor& monitor, bool read_text, Milliseconds durati
     while (running()) {
         try {
             const Gpu gpu(monitor.adapter.Get());
-            LiveFrames visual(gpu, perception, reader.get(), camera, scene, sink);
+            LiveFrames visual(gpu, perception, reader.get(), camera, scene, sink,
+                              SourcePlace{monitor.description.DesktopCoordinates});
             Desktop desktop(gpu, monitor);
             had_access = connected = true;
             while (running()) {
@@ -305,7 +326,9 @@ void observe_scoped(const ScopedTarget& target, bool read_text, const std::funct
     auto reader = make_reader(read_text, sink);
     CameraDetector camera;
     SceneDetector scene;
-    const auto kind = std::holds_alternative<WindowTarget>(target) ? SourceKind::window : SourceKind::region;
+    const auto* window = std::get_if<WindowTarget>(&target);
+    const auto kind = window ? SourceKind::window : SourceKind::region;
+    const auto place = window ? SourcePlace{{}, window->window} : SourcePlace{std::get<RegionTarget>(target).selection};
     constexpr auto rotation = DXGI_MODE_ROTATION_IDENTITY;
     std::optional<ScopedCapture> capture;
     std::optional<LiveFrames> visual;
@@ -329,7 +352,7 @@ void observe_scoped(const ScopedTarget& target, bool read_text, const std::funct
         }
         if (!capture) {
             capture.emplace(gpu, target);
-            visual.emplace(gpu, perception, reader.get(), camera, scene, sink);
+            visual.emplace(gpu, perception, reader.get(), camera, scene, sink, place);
             opened_at = now;
             got_frame = paused = false;
         }
@@ -424,6 +447,7 @@ void observe_video(const std::filesystem::path& path, bool read_text,
     VideoFile video(gpu, path);
     CameraDetector camera;
     SceneDetector scene;
+    KeyframePicker keyframes;
     std::optional<Clock> playback;
     Milliseconds origin = 0;
     Milliseconds time = 0;
@@ -457,11 +481,12 @@ void observe_video(const std::filesystem::path& path, bool read_text,
         const bool detail_enabled = share_details && share_details();
         visual.frame(frame->texture.Get(), time, DXGI_MODE_ROTATION_IDENTITY, SourceKind::video_file, video.duration(), detail_enabled);
         analyze_image(camera, scene, time, frame->image, sink);
+        remember(keyframes, sharing.memory, frame->image, visual.texture(), focus, time, DXGI_MODE_ROTATION_IDENTITY, sink);
         if (time >= next_sample && share_frames && share_frames()) {
             sink(sampler.sample(visual.texture(), time, DXGI_MODE_ROTATION_IDENTITY));
             next_sample = time + 67;
         }
-        serve_focus(sharing.focus, visual.texture(), focus, time, DXGI_MODE_ROTATION_IDENTITY);
+        serve_focus(sharing.focus, visual.texture(), focus, time, DXGI_MODE_ROTATION_IDENTITY, visual.place());
         visual.collect_detail(time, detail_enabled);
         ++frames;
         if (time >= next_stats) {

@@ -1,4 +1,5 @@
 #include "integrations/local_feed.hpp"
+#include "integrations/jpeg_image.hpp"
 #include "integrations/json_text.hpp"
 
 #include <sddl.h>
@@ -69,7 +70,10 @@ private:
 constexpr std::size_t frame_header_size = 8 + 8 + 2 + 2 + 2;
 constexpr std::size_t detail_header_size = 8 + 8 + 8 + 4 + 4 + 2 + 2 + 2 + 1;
 constexpr std::size_t focus_request_size = 8 + 4 * 4 + 2;           // id, region, longest edge.
-constexpr std::size_t focus_header_size = 8 + 8 + 4 * 4 + 2 + 2 + 2;  // id, time, region, size, rotation.
+// id, time, region, image size, rotation, source size, source rectangle on the desktop, source window.
+constexpr std::size_t focus_header_size = 8 + 8 + 4 * 4 + 2 * 5 + 4 * 4 + 8;
+constexpr std::size_t memory_header_size = 8 + 4;                     // session, keyframe count.
+constexpr std::size_t keyframe_header_size = 8 + 8 + 2 + 2 + 2 + 4;    // sequence, time, size, rotation, length.
 
 PSECURITY_DESCRIPTOR private_descriptor() {
     HANDLE token = nullptr;
@@ -274,35 +278,102 @@ std::optional<FocusRequest> FocusChannel::next() {
     return request;
 }
 
-void FocusChannel::answer(const FocusRequest& request, const Rect& region, const VisualFrame& image) {
+void FocusChannel::answer(const FocusRequest& request, const FocusReply& reply) {
     const std::lock_guard guard(lock_);
+    const auto& image = reply.image;
+    const auto& region = reply.region;
+    const auto& screen = reply.place.screen;
     images_.publish(focus_header_size + image.rgb.size(), [&](char* target) {
         Writer payload(target);
         payload.number(request.id);
         payload.number(image.time);
-        payload.number(static_cast<std::int32_t>(region.left));
-        payload.number(static_cast<std::int32_t>(region.top));
-        payload.number(static_cast<std::int32_t>(region.right));
-        payload.number(static_cast<std::int32_t>(region.bottom));
+        for (const auto edge : {region.left, region.top, region.right, region.bottom}) {
+            payload.number(static_cast<std::int32_t>(edge));
+        }
         payload.number(static_cast<std::uint16_t>(image.width));
         payload.number(static_cast<std::uint16_t>(image.height));
         payload.number(static_cast<std::uint16_t>(image.rotation));
+        payload.number(static_cast<std::uint16_t>(reply.source_width));
+        payload.number(static_cast<std::uint16_t>(reply.source_height));
+        for (const auto edge : {screen.left, screen.top, screen.right, screen.bottom}) {
+            payload.number(static_cast<std::int32_t>(edge));
+        }
+        payload.number(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(reply.place.window)));
         payload.pixels(image.rgb);
     });
 }
 
 FocusPort FocusChannel::port() {
     return {[this] { return next(); },
-            [this](const FocusRequest& request, const Rect& region, const VisualFrame& image) {
-                answer(request, region, image);
-            }};
+            [this](const FocusRequest& request, const FocusReply& reply) { answer(request, reply); }};
+}
+
+bool MemoryFeed::enable() {
+    if (!feed_.enable()) {
+        return false;
+    }
+    publish();
+    return true;
+}
+
+void MemoryFeed::disable() {
+    feed_.disable();
+    kept_.clear();
+    bytes_ = 0;
+}
+
+void MemoryFeed::begin(std::uint64_t session_id) {
+    session_id_ = session_id;
+    sequence_ = 0;
+    kept_.clear();
+    bytes_ = 0;
+    publish();
+}
+
+void MemoryFeed::remember(const VisualFrame& image) {
+    if (!enabled()) {
+        return;
+    }
+    auto jpeg = encode_jpeg(image);
+    const auto size = keyframe_header_size + jpeg.size();
+    const auto capacity = names(FeedKind::memory).size - sizeof(Header) - memory_header_size;
+    if (jpeg.empty() || size > capacity) {
+        return;
+    }
+    while (!kept_.empty() && bytes_ + size > capacity) {
+        bytes_ -= keyframe_header_size + kept_.front().jpeg.size();
+        kept_.pop_front();
+    }
+    kept_.push_back({++sequence_, VisualFrame{image.time, image.width, image.height, image.rotation, {}}, std::move(jpeg)});
+    bytes_ += size;
+    publish();
+}
+
+void MemoryFeed::publish() {
+    if (!enabled()) {
+        return;
+    }
+    feed_.publish(memory_header_size + bytes_, [&](char* target) {
+        Writer payload(target);
+        payload.number(session_id_);
+        payload.number(static_cast<std::uint32_t>(kept_.size()));
+        for (const auto& stored : kept_) {
+            payload.number(stored.sequence);
+            payload.number(stored.shape.time);
+            payload.number(static_cast<std::uint16_t>(stored.shape.width));
+            payload.number(static_cast<std::uint16_t>(stored.shape.height));
+            payload.number(static_cast<std::uint16_t>(stored.shape.rotation));
+            payload.number(static_cast<std::uint32_t>(stored.jpeg.size()));
+            payload.pixels(stored.jpeg);
+        }
+    });
 }
 
 bool VisualFeed::enable() {
     if (!feed_.enable()) {
         return false;
     }
-    if ((details_ && !detail_.enable()) || (focus_wanted_ && !focus_.enable())) {
+    if ((details_ && !detail_.enable()) || (focus_wanted_ && (!focus_.enable() || !memory_.enable()))) {
         disable();
         return false;
     }
@@ -314,6 +385,7 @@ void VisualFeed::disable() {
     feed_.disable();
     detail_.disable();
     focus_.disable();
+    memory_.disable();
     frames_.clear();
     detail_frames_.clear();
 }
@@ -323,6 +395,7 @@ void VisualFeed::begin(std::uint64_t session_id) {
     sequence_ = 0;
     detail_sequence_ = 0;
     live_ = true;
+    memory_.begin(session_id);
     clear();
 }
 
@@ -428,7 +501,20 @@ std::string feed_snapshot(std::string_view state, std::uint64_t session_id, Mill
         output << "{\"width\":" << source->width << ",\"height\":" << source->height
                << ",\"dxgi_rotation\":" << source->rotation << ",\"kind\":\""
                << source_kind_name(source->kind)
-               << "\",\"duration_ms\":" << source->duration << '}';
+               << "\",\"duration_ms\":" << source->duration << ",\"screen\":";
+        const auto& screen = source->place.screen;
+        if (screen.right > screen.left && screen.bottom > screen.top) {
+            rectangle(output, Rect{screen.left, screen.top, screen.right, screen.bottom});
+        } else {
+            output << "null";
+        }
+        output << ",\"window\":";
+        if (source->place.window) {
+            output << reinterpret_cast<std::uintptr_t>(source->place.window);
+        } else {
+            output << "null";
+        }
+        output << '}';
     } else {
         output << "null";
     }

@@ -83,7 +83,7 @@ In a client that accepts `mcpServers` and local servers, such as Claude Desktop 
 }
 ```
 
-The client can call `neurovision_status` or `neurovision_recent` with a range of 1 to 120 seconds and a result limit; `neurovision_look`, `neurovision_focus` and `neurovision_wait` are described in the next sections. You can ask it, for example, "Check NeuroVision and tell me when the video jumped and came back." Markers appear in `camera_marks` with `time_ms`, `return_time_ms`, `x_per_mille`, `y_per_mille` and `match_improvement_percent`. Web chats need a connector that can reach the local process. Your own integration can read the same JSON output and offer it as a tool to the model it uses.
+The client can call `neurovision_status` or `neurovision_recent` with a range of 1 to 120 seconds and a result limit; `neurovision_look`, `neurovision_focus`, `neurovision_read`, `neurovision_wait`, `neurovision_recall` and `neurovision_structure` are described in the next sections. You can ask it, for example, "Check NeuroVision and tell me when the video jumped and came back." Markers appear in `camera_marks` with `time_ms`, `return_time_ms`, `x_per_mille`, `y_per_mille` and `match_improvement_percent`. Web chats need a connector that can reach the local process. Your own integration can read the same JSON output and offer it as a tool to the model it uses.
 
 ```powershell
 python E:\neurovision\cli\neurovision_mcp.py --json
@@ -118,12 +118,16 @@ The MCP connector provides visual evidence when the client calls a tool. To rece
 
 Areas whose longest side exceeds `max_size` (1280 by default, up to 1920) are reduced, so zoom into a smaller region to read details. The reply gives the region, the image size and its `scale` against the source. It needs **Share live image via MCP** and a running session; NeuroVision answers from the newest image it has, so a paused window or a finished video cannot be focused.
 
+Windows leaves the mouse pointer out of captures, so `neurovision_focus` draws a white ring inside a black one where the pointer is; `pointer: false` leaves the image untouched. Replies from `neurovision_status`, `neurovision_recent` and `neurovision_focus` include `pointer`: whether it is visible and inside the source, its position in source pixels and its shape, such as `arrow`, `text`, `link`, `busy` or `working_in_background`. Cameras and video files have no pointer, and rotated monitors report only whether it is inside.
+
+`neurovision_read` reads the text an area shows right now with Windows OCR, on a full-resolution image, and returns each line with its region. Pass a `region` or the `event_id` of a change. Unlike the automatic reading, it does not share a budget with the rest of the screen, so it reads areas a busy screen would leave unread.
+
 `neurovision_wait` lets the client keep watching instead of asking for images over and over. It returns as soon as its condition is met:
 
 | `until` | Returns when |
 | --- | --- |
 | `change` | A new visual change starts. Changes smaller than `min_area` source pixels, such as a blinking caret, are ignored. |
-| `text` | Local reading recognizes `text`, ignoring case. Needs **Read text locally**. |
+| `text` | `text` appears, ignoring case. With a region, the connector reads that region now and again after each change; without one, it waits for the automatic reading, which needs **Read text locally**. |
 | `quiet` | The area has had no visual change for `quiet_ms` (1500 ms by default), for example once a page finishes loading. |
 | `scene` | A new scene marker appears. |
 
@@ -136,7 +140,17 @@ With a `region` and **Share live image via MCP** on, `change` and `quiet` watch 
 
 The reply says how it watched (`pixels` or `events`), whether it matched and why it stopped: `matched`, `timeout`, `observation_stopped`, `new_session` or `sharing_stopped`.
 
-Local reading has a budget of eight crops per second and reads areas up to 896 × 448 pixels, so on a busy screen a `text` wait can miss words that a person would see. To wait for words in a busy area, wait for a `change` in that region with `focus` and let the client read the image. You can ask, for example, "Use NeuroVision to wait until the build window at the bottom left changes, then show me what it says."
+The automatic reading has a budget of eight crops per second and reads areas up to 896 × 448 pixels, so on a busy screen a `text` wait without a region can miss words a person would see. Give the wait a region to have the connector read it directly. You can ask, for example, "Use NeuroVision to wait until the build window at the bottom left says Build succeeded."
+
+`neurovision_read` and region text waits run `neurovision.exe` from the connector's folder, which `cmake --install` puts in `cli`.
+
+## Remembering and understanding the screen
+
+NeuroVision keeps a visual memory of each session while **Share live image via MCP** is on: a picture of the whole source, up to 1280 pixels wide, whenever the image changes noticeably, at most one per second, and one every half minute while anything changes at all. Pictures are JPEG files held in shared memory, never on disk, and the oldest leave once about 24 MB are used, typically after one or two hundred pictures. Starting a session clears the memory; stopping one keeps it until you share images again or start another.
+
+`neurovision_recall` without arguments lists the kept pictures and their times. With `at_ms` (session time) or `seconds_ago`, it returns the picture that was showing at that moment and, with `frames` up to 4, the ones after it. You can ask, for example, "What did the screen look like when the error appeared?"
+
+`neurovision_structure` lists what Windows UI Automation reports in the watched window or screen area: buttons, fields, links, menus, lists and other elements with their names, values, whether they are enabled or focused, and their regions in source pixels. It gives exact names and positions without guessing from pixels. Password fields never include their value. With a window source it describes that window; with a monitor or screen area, the topmost windows over the area. Some apps expose few elements, and cameras and video files have none.
 
 ## Automatic alerts from the AI of your choice
 

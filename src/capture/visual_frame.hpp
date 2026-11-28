@@ -13,6 +13,9 @@ inline constexpr int visual_frame_max_height = 216;
 inline constexpr int focus_max_edge = 1920;
 inline constexpr int focus_max_pixels = 1920 * 1080;
 
+// Longest edge of the pictures kept in the visual memory.
+inline constexpr int keyframe_max_edge = 1280;
+
 struct VisualFrame {
     Milliseconds time = 0;
     int width = 0;

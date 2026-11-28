@@ -19,16 +19,19 @@ import neurovision_mcp
 from neurovision_mcp import read_details, visual_tip
 
 IDENTIFIER = uuid.uuid4().hex
+CLI = Path(sys.argv[1]).resolve().with_name("neurovision.exe")  # Built next to the self-test executable.
+BANNER = [80, 400, 560, 480]  # Where the synthetic source shows the text NEUROVISION 42.
 
 
 def server_command(*arguments):
+    # The server reads private test feeds and uses the freshly built console helper.
     bootstrap = (
-        "import sys; sys.path.insert(0, sys.argv[1]); import neurovision_mcp as server; "
+        "import pathlib, sys; sys.path.insert(0, sys.argv[1]); import neurovision_mcp as server; "
         "suffix='.'+sys.argv[2]; server.MAPPING+=suffix; server.VISUAL_MAPPING+=suffix; "
-        "server.FOCUS_REQUEST_MAPPING+=suffix; server.FOCUS_MAPPING+=suffix; "
-        "del sys.argv[1:3]; raise SystemExit(server.main())"
+        "server.FOCUS_REQUEST_MAPPING+=suffix; server.FOCUS_MAPPING+=suffix; server.MEMORY_MAPPING+=suffix; "
+        "server.CLI_PATH=pathlib.Path(sys.argv[3]); del sys.argv[1:4]; raise SystemExit(server.main())"
     )
-    return [sys.executable, "-B", "-c", bootstrap, str(SERVER.parent), IDENTIFIER, *arguments]
+    return [sys.executable, "-B", "-c", bootstrap, str(SERVER.parent), IDENTIFIER, str(CLI), *arguments]
 
 
 def exchange(requests):
@@ -103,7 +106,44 @@ def focus_and_wait():
     assert scene["matched"] and scene["trigger"]["scene_mark"]["kind"] == "near_dark", scene
     elsewhere = replies[9]["result"]["structuredContent"]
     assert not elsewhere["matched"] and elsewhere["reason"] == "timeout" and elsewhere["waited_ms"] >= 1000, elsewhere
-    assert (text["method"], quiet["method"], elsewhere["method"]) == ("events", "events", "events")
+    # Without a region a wait follows the events; with one and image sharing, it reads the region itself.
+    assert (text["method"], quiet["method"], elsewhere["method"]) == ("events", "events", "pixels")
+
+
+def pointer_memory_and_reading():
+    """The pointer, the visual memory, reading on demand and a text wait that reads the region itself."""
+    replies = calls(
+        call(1, "neurovision_status"),
+        call(2, "neurovision_recall"),
+        call(3, "neurovision_recall", {"at_ms": 2000}),
+        call(4, "neurovision_recall", {"seconds_ago": 0}),
+        call(5, "neurovision_recall", {"at_ms": 0, "frames": 2}),
+        call(6, "neurovision_read", {"region": BANNER}),
+        call(7, "neurovision_wait", {"until": "text", "text": "neurovision 42", "region": BANNER, "timeout_seconds": 5}),
+        call(8, "neurovision_focus", {"region": [0, 0, 64, 64]}),
+        call(9, "neurovision_recall", {"at_ms": 1, "seconds_ago": 1}),
+    )
+    # The synthetic source sits far outside every monitor, so the pointer is never inside it.
+    position = replies[1]["result"]["structuredContent"]["pointer"]
+    assert position["inside"] is False and position["shape"] and "visible" in position, position
+    listed = replies[2]["result"]["structuredContent"]
+    assert [frame["time_ms"] for frame in listed["keyframes"]] == [1000, 3000] and listed["session_time_ms"] == 5000
+    for request_id, times in ((3, [1000]), (4, [3000]), (5, [1000, 3000])):
+        result = replies[request_id]["result"]
+        assert [frame["time_ms"] for frame in result["structuredContent"]["keyframes"]] == times, result
+        images = [block for block in result["content"] if block["type"] == "image"]
+        assert all(block["mimeType"] == "image/jpeg" and base64.b64decode(block["data"])[:2] == b"\xff\xd8"
+                   for block in images) and len(images) == len(times)
+    reading = replies[6]["result"]["structuredContent"]
+    assert "NEUROVISION 42" in reading["text"].upper().replace("\n", " "), reading
+    line = next(line for line in reading["lines"] if "42" in line["text"])
+    assert BANNER[0] <= line["region"][0] < line["region"][2] <= BANNER[2], line
+    assert BANNER[1] <= line["region"][1] < line["region"][3] <= BANNER[3], line
+    text = replies[7]["result"]["structuredContent"]
+    assert text["matched"] and text["method"] == "pixels" and "42" in text["trigger"]["reading"]["text"], text
+    looked = replies[8]["result"]["structuredContent"]
+    assert looked["pointer"]["inside"] is False and looked["pointer"]["in_image"] is None, looked
+    assert replies[9]["error"]["code"] == -32602
 
 
 def watch_pixels(publisher):
@@ -156,7 +196,8 @@ def status():
     ])
     assert responses[1]["result"]["protocolVersion"] == "2025-11-25"
     assert [tool["name"] for tool in responses[2]["result"]["tools"]] == [
-        "neurovision_status", "neurovision_recent", "neurovision_look", "neurovision_focus", "neurovision_wait",
+        "neurovision_status", "neurovision_recent", "neurovision_look", "neurovision_focus", "neurovision_read",
+        "neurovision_recall", "neurovision_structure", "neurovision_wait",
     ]
     assert all(tool["annotations"]["readOnlyHint"] for tool in responses[2]["result"]["tools"])
     return responses[3]["result"]["structuredContent"]
@@ -173,6 +214,7 @@ def layout_matches():
     assert (layout["focus_request"]["name"], layout["focus_request"]["size"]) == (
         neurovision_mcp.FOCUS_REQUEST_MAPPING, neurovision_mcp.FOCUS_REQUEST_SIZE)
     assert (layout["focus"]["name"], layout["focus"]["size"]) == (neurovision_mcp.FOCUS_MAPPING, neurovision_mcp.FOCUS_SIZE)
+    assert (layout["memory"]["name"], layout["memory"]["size"]) == (neurovision_mcp.MEMORY_MAPPING, neurovision_mcp.MEMORY_SIZE)
     assert (layout["frames"], layout["details"], layout["width"], layout["height"]) == (
         neurovision_mcp.MAX_FRAMES, neurovision_mcp.MAX_DETAILS, neurovision_mcp.MAX_WIDTH, neurovision_mcp.MAX_HEIGHT)
     assert (layout["focus_edge"], layout["focus_pixels"]) == (neurovision_mcp.FOCUS_MAX_EDGE, neurovision_mcp.FOCUS_MAX_PIXELS)
@@ -245,6 +287,7 @@ def main():
         standalone = subprocess.check_output(server_command("--json"), encoding="utf-8", timeout=5)
         assert json.loads(standalone)["session_id"] == current["session_id"]
         focus_and_wait()
+        pointer_memory_and_reading()
         watch_pixels(process)
     finally:
         _, errors = process.communicate(input="\n", timeout=5)

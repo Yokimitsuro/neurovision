@@ -8,6 +8,7 @@
 #include <winrt/Windows.Storage.Streams.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <cwctype>
 #include <string_view>
@@ -80,8 +81,21 @@ std::vector<std::uint8_t> enlarged(const std::vector<std::uint8_t>& bgra, int wi
 
 struct Recognition {
     std::wstring text;
+    std::vector<TextLine> lines;
     double letter_height = 0;  // Median word height in source pixels.
 };
+
+// The OCR engine for the user's languages, or the first installed one; empty when none is installed.
+OcrEngine user_engine() {
+    auto engine = OcrEngine::TryCreateFromUserProfileLanguages();
+    if (!engine) {
+        const auto languages = OcrEngine::AvailableRecognizerLanguages();
+        if (languages.Size()) {
+            engine = OcrEngine::TryCreateFromLanguage(languages.GetAt(0));
+        }
+    }
+    return engine;
+}
 
 Recognition read_pixels(const OcrEngine& engine, const std::vector<std::uint8_t>& bgra, int width, int height,
                         int scale) {
@@ -99,9 +113,19 @@ Recognition read_pixels(const OcrEngine& engine, const std::vector<std::uint8_t>
             recognition.text += L"\r\n";
         }
         recognition.text += line.Text().c_str();
+        // A line's box joins its words, in the pixels of the image before any enlargement.
+        double left = width, top = height, right = 0, bottom = 0;
         for (const auto& word : line.Words()) {
-            heights.push_back(word.BoundingRect().Height / scale);
+            const auto box = word.BoundingRect();
+            heights.push_back(box.Height / scale);
+            left = std::min<double>(left, box.X);
+            top = std::min<double>(top, box.Y);
+            right = std::max<double>(right, box.X + box.Width);
+            bottom = std::max<double>(bottom, box.Y + box.Height);
         }
+        recognition.lines.push_back({line.Text().c_str(),
+            Rect{static_cast<int>(left / scale), static_cast<int>(top / scale),
+                 static_cast<int>(std::ceil(right / scale)), static_cast<int>(std::ceil(bottom / scale))}});
     }
     if (!heights.empty()) {
         std::ranges::nth_element(heights, heights.begin() + heights.size() / 2);
@@ -131,6 +155,26 @@ std::wstring recognize(const OcrEngine& engine, const RegionPixels& pixels) {
 }
 
 }  // namespace
+
+std::optional<TextLayout> read_text(const std::vector<std::uint8_t>& bgra, int width, int height) {
+    if (width <= 0 || height <= 0 || bgra.size() != static_cast<std::size_t>(width) * height * 4) {
+        return std::nullopt;
+    }
+    const auto engine = user_engine();
+    if (!engine) {
+        return std::nullopt;
+    }
+    auto best = read_pixels(engine, bgra, width, height, 1);
+    const auto largest = static_cast<int>(OcrEngine::MaxImageDimension());
+    if ((best.text.empty() || best.letter_height < small_letter_height) && width * 2 <= largest &&
+        height * 2 <= largest) {
+        auto second = read_pixels(engine, enlarged(bgra, width, height), width * 2, height * 2, 2);
+        if (readable_characters(second.text) > readable_characters(best.text)) {
+            best = std::move(second);
+        }
+    }
+    return TextLayout{engine.RecognizerLanguage().LanguageTag().c_str(), std::move(best.lines)};
+}
 
 bool RegionReadback::capture(ID3D11Texture2D* source, ReadRequest request) {
     const auto& rect = request.region;
@@ -214,13 +258,7 @@ void RegionReader::run() {
         struct Apartment {
             ~Apartment() { winrt::uninit_apartment(); }
         } apartment;
-        auto engine = OcrEngine::TryCreateFromUserProfileLanguages();
-        if (!engine) {
-            const auto languages = OcrEngine::AvailableRecognizerLanguages();
-            if (languages.Size()) {
-                engine = OcrEngine::TryCreateFromLanguage(languages.GetAt(0));
-            }
-        }
+        const auto engine = user_engine();
         if (!engine) {
             on_status_(false, L"Windows has no text recognition language installed.");
             return;

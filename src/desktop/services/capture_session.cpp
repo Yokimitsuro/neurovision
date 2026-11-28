@@ -36,6 +36,7 @@ void CaptureSession::observe(std::stop_token stop, const CaptureChoice& choice, 
             [this] { return share_images_.load() || share_details_.load(); },
             [this] { return share_details_.load(); },
             focus_,
+            [this] { return share_images_.load(); },
         };
         if (const auto* file = std::get_if<std::filesystem::path>(&choice)) {
             observe_video(*file, read_text, should_stop, sink, VideoPlayback::real_time, sharing);

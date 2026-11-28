@@ -3,11 +3,17 @@
 #include "vision/temporal.hpp"
 #include "integrations/json_text.hpp"
 #include "integrations/local_feed.hpp"
+#include "integrations/ui_structure.hpp"
 
+#include <fcntl.h>
+#include <io.h>
+#include <objbase.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <cstdio>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -163,9 +169,23 @@ void open_visual_feed(VisualFeed& feed, bool share) {
     }
 }
 
-// Reduced frames and focus answers go to MCP clients only with --share-visual; a closed feed takes no requests.
+// Reduced frames, focus answers and keyframes go to MCP clients only with --share-visual; a closed feed takes
+// no requests.
 VisualSharing visual_sharing(VisualFeed& feed, bool share) {
-    return {[share] { return share; }, {}, feed.focus().port()};
+    return {[share] { return share; }, {}, feed.focus().port(), [share] { return share; }};
+}
+
+// Sends images to the shared feed; everything else is printed. Returns false for updates it did not take.
+bool share_image(VisualFeed& feed, SessionUpdate& update) {
+    if (auto* frame = std::get_if<VisualFrame>(&update)) {
+        feed.push(std::move(*frame));
+        return true;
+    }
+    if (const auto* keyframe = std::get_if<Keyframe>(&update)) {
+        feed.remember(*keyframe);
+        return true;
+    }
+    return false;
 }
 
 void watch(std::size_t monitor_index, Milliseconds duration, bool use_reader, bool share) {
@@ -182,9 +202,7 @@ void watch(std::size_t monitor_index, Milliseconds duration, bool use_reader, bo
     observe_monitor(available[monitor_index], use_reader, duration, should_stop,
                     [&](SessionUpdate update) {
         const std::lock_guard lock(output);
-        if (auto* frame = std::get_if<VisualFrame>(&update)) {
-            feed.push(std::move(*frame));
-        } else {
+        if (!share_image(feed, update)) {
             if (std::holds_alternative<Disconnected>(update)) {
                 feed.clear();
             }
@@ -221,9 +239,7 @@ void watch_live(const LiveOptions& options, Observe&& observe) {
     const auto stop = [&] { return should_stop() || (options.seconds && GetTickCount64() >= deadline); };
     observe(stop, [&](SessionUpdate update) {
         const std::lock_guard lock(output);
-        if (auto* frame = std::get_if<VisualFrame>(&update)) {
-            feed.push(std::move(*frame));
-        } else {
+        if (!share_image(feed, update)) {
             if (std::holds_alternative<Disconnected>(update)) {
                 feed.clear();
             }
@@ -279,21 +295,87 @@ void watch_video(bool use_reader, VideoPlayback speed, bool share) {
     observe_video(arguments.get()[2], use_reader, should_stop,
                   [&](SessionUpdate update) {
         const std::lock_guard lock(output);
-        if (auto* frame = std::get_if<VisualFrame>(&update)) {
-            feed.push(std::move(*frame));
-        } else {
+        if (!share_image(feed, update)) {
             print_update(update, 0);
         }
     }, speed, visual_sharing(feed, share));
 }
 
-unsigned number(std::string_view value) {
-    unsigned result = 0;
+template <typename Integer = unsigned>
+Integer number(std::string_view value) {
+    Integer result = 0;
     const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), result);
     if (error != std::errc{} || end != value.data() + value.size()) {
-        throw std::invalid_argument("Expected a non-negative integer");
+        throw std::invalid_argument("Expected an integer");
     }
     return result;
+}
+
+// Reads WIDTH × HEIGHT RGB pixels from stdin and prints the text Windows OCR finds, line by line with
+// boxes in image pixels. The MCP connector uses it to read a closer look on demand.
+int read_pixels(unsigned width, unsigned height) {
+    if (!width || !height || width > focus_max_edge || height > focus_max_edge) {
+        throw std::invalid_argument("Unexpected image size");
+    }
+    _setmode(_fileno(stdin), _O_BINARY);
+    std::vector<std::uint8_t> rgb(static_cast<std::size_t>(width) * height * 3);
+    if (std::fread(rgb.data(), 1, rgb.size(), stdin) != rgb.size()) {
+        throw std::runtime_error("The image ended early");
+    }
+    std::vector<std::uint8_t> bgra(static_cast<std::size_t>(width) * height * 4);
+    for (std::size_t pixel = 0; pixel < static_cast<std::size_t>(width) * height; ++pixel) {
+        bgra[pixel * 4] = rgb[pixel * 3 + 2];
+        bgra[pixel * 4 + 1] = rgb[pixel * 3 + 1];
+        bgra[pixel * 4 + 2] = rgb[pixel * 3];
+        bgra[pixel * 4 + 3] = 255;
+    }
+    const auto apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const auto layout = read_text(bgra, static_cast<int>(width), static_cast<int>(height));
+    if (SUCCEEDED(apartment)) {
+        CoUninitialize();
+    }
+    if (!layout) {
+        std::cout << "{\"available\":false}\n";
+        return 1;
+    }
+    std::cout << "{\"available\":true,\"language\":";
+    write_json_text(std::cout, layout->language);
+    std::cout << ",\"lines\":[";
+    for (std::size_t index = 0; index < layout->lines.size(); ++index) {
+        const auto& line = layout->lines[index];
+        std::cout << (index ? ",{" : "{") << "\"text\":";
+        write_json_text(std::cout, line.text);
+        std::cout << ",\"box\":";
+        print_rect(line.box);
+        std::cout << '}';
+    }
+    std::cout << "]}\n";
+    return 0;
+}
+
+// Prints the accessible elements of a desktop area: --ui-structure LEFT TOP RIGHT BOTTOM [--window HANDLE]
+// [--max COUNT]. Coordinates are physical desktop pixels.
+int ui_structure(int argc, char** argv) {
+    UiQuery query;
+    query.area = RECT{number<int>(argv[2]), number<int>(argv[3]), number<int>(argv[4]), number<int>(argv[5])};
+    for (int index = 6; index < argc; ++index) {
+        const std::string_view option = argv[index];
+        if (option == "--window" && index + 1 < argc) {
+            query.window = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(number<std::uint64_t>(argv[++index])));
+        } else if (option == "--max" && index + 1 < argc) {
+            query.max_elements = std::clamp<std::size_t>(number(argv[++index]), 1, 500);
+        } else {
+            throw std::invalid_argument("Unexpected option; use --help");
+        }
+    }
+    const auto apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const auto windows = describe_ui(query);
+    if (SUCCEEDED(apartment)) {
+        CoUninitialize();
+    }
+    write_ui_json(std::cout, windows);
+    std::cout << '\n';
+    return 0;
 }
 
 }  // namespace
@@ -346,6 +428,12 @@ int main(int argc, char** argv) {
         if (mode == "--list-windows" && argc == 2) {
             return list_windows();
         }
+        if (mode == "--read-pixels" && argc == 4) {
+            return read_pixels(number(argv[2]), number(argv[3]));
+        }
+        if (mode == "--ui-structure" && argc >= 6) {
+            return ui_structure(argc, argv);
+        }
         if (mode == "--list-cameras" && argc == 2) {
             return list_cameras();
         }
@@ -378,7 +466,9 @@ int main(int argc, char** argv) {
         }
         std::cout << "Usage: neurovision --list | --list-windows | --list-cameras\n"
                      "       --monitor INDEX | --window TITLE_TEXT | --camera INDEX  [--seconds N] [--ocr] [--share-visual]\n"
-                     "       --video PATH [--ocr] [--fast] [--share-visual]\n";
+                     "       --video PATH [--ocr] [--fast] [--share-visual]\n"
+                     "       --read-pixels WIDTH HEIGHT < RGB_PIXELS\n"
+                     "       --ui-structure LEFT TOP RIGHT BOTTOM [--window HANDLE] [--max COUNT]\n";
         return mode == "--help" ? 0 : 2;
     } catch (const std::exception& error) {
         std::cerr << "NeuroVision: " << error.what() << '\n';

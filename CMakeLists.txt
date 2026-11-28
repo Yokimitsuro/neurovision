@@ -14,9 +14,12 @@ add_library(neurovision_core STATIC
     src/capture/video_file.cpp
     src/capture/visual_frame.cpp
     src/capture/windows_gpu.cpp
+    src/integrations/jpeg_image.cpp
     src/integrations/local_feed.cpp
+    src/integrations/ui_structure.cpp
     src/session/session.cpp
     src/vision/camera_motion.cpp
+    src/vision/keyframes.cpp
     src/vision/perception.cpp
     src/vision/reading.cpp
     src/vision/scene.cpp
@@ -25,7 +28,8 @@ add_library(neurovision_core STATIC
 target_include_directories(neurovision_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(neurovision_core PUBLIC cxx_std_20)
 target_compile_definitions(neurovision_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
-target_link_libraries(neurovision_core PUBLIC d3d11 dxgi d3dcompiler windowsapp advapi32 mf mfplat mfreadwrite mfuuid ole32 dwmapi)
+target_link_libraries(neurovision_core PUBLIC d3d11 dxgi d3dcompiler windowsapp advapi32 mf mfplat mfreadwrite mfuuid ole32
+                      oleaut32 dwmapi windowscodecs)
 
 add_executable(neurovision src/cli/main.cpp)
 target_link_libraries(neurovision PRIVATE neurovision_core shell32)
@@ -90,6 +94,8 @@ add_test(NAME temporal_memory COMMAND neurovision_selftest --memory)
 add_test(NAME camera_motion COMMAND neurovision_selftest --camera)
 add_test(NAME scene_timeline COMMAND neurovision_selftest --scenes)
 add_test(NAME reader_recovery COMMAND neurovision_selftest --reader)
+add_test(NAME visual_memory COMMAND neurovision_selftest --keyframes)
+add_test(NAME window_structure COMMAND neurovision_selftest --structure)
 set_tests_properties(reader_recovery PROPERTIES TIMEOUT 40)
 add_executable(language_preferences_test tests/language_preferences.cpp src/desktop/text/preferences.cpp)
 target_link_libraries(language_preferences_test PRIVATE neurovision_core)
@@ -111,6 +117,6 @@ find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_FOUND)
     add_test(NAME local_mcp COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mcp.py"
                                     "$<TARGET_FILE:neurovision_selftest>")
-    set_tests_properties(local_mcp PROPERTIES TIMEOUT 18)
+    set_tests_properties(local_mcp PROPERTIES TIMEOUT 60)
     add_test(NAME assistant_gate COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_assistant.py")
 endif()

@@ -8,7 +8,7 @@
 
 namespace neurovision {
 
-enum class FeedKind { events, visual, detail, focus_request, focus };
+enum class FeedKind { events, visual, detail, focus_request, focus, memory };
 
 // Shared-memory layout that src/integrations/neurovision_mcp.py reads. tests/test_mcp.py compares the
 // Python constants with these values through `neurovision_selftest --layout`.
@@ -23,6 +23,7 @@ constexpr FeedMapping feed_mapping(FeedKind kind) {
     case FeedKind::detail: return {L"Local\\NeuroVisionDetailV2", 2 * 1024 * 1024};
     case FeedKind::focus_request: return {L"Local\\NeuroVisionFocusRequestV1", 4 * 1024};
     case FeedKind::focus: return {L"Local\\NeuroVisionFocusV1", 8 * 1024 * 1024};
+    case FeedKind::memory: return {L"Local\\NeuroVisionMemoryV1", 24 * 1024 * 1024};
     case FeedKind::events: break;
     }
     return {L"Local\\NeuroVisionFeedV1", 512 * 1024};
@@ -66,7 +67,7 @@ public:
     void disable();
     bool enabled() const;
     std::optional<FocusRequest> next();  // A request newer than the last one taken.
-    void answer(const FocusRequest& request, const Rect& region, const VisualFrame& image);
+    void answer(const FocusRequest& request, const FocusReply& reply);
     FocusPort port();  // Valid while this channel lives.
 
 private:
@@ -76,11 +77,37 @@ private:
     std::uint64_t last_request_ = 0;
 };
 
+// The visual memory of a session as JPEG keyframes, in order. The oldest leave once the rest no longer fit.
+class MemoryFeed {
+public:
+    explicit MemoryFeed(std::wstring suffix = {}) : feed_(FeedKind::memory, std::move(suffix)) {}
+    bool enable();
+    void disable();
+    bool enabled() const { return feed_.enabled(); }
+    void begin(std::uint64_t session_id);
+    void remember(const VisualFrame& image);
+
+private:
+    void publish();
+
+    struct Stored {
+        std::uint64_t sequence;
+        VisualFrame shape;  // Time, size and rotation; the pixels live in `jpeg`.
+        std::vector<std::uint8_t> jpeg;
+    };
+    LocalFeed feed_;
+    std::deque<Stored> kept_;
+    std::size_t bytes_ = 0;
+    std::uint64_t session_id_ = 0;
+    std::uint64_t sequence_ = 0;
+};
+
 class VisualFeed {
 public:
-    // `details` adds the observer's before-and-after crops; `focus` adds full-resolution looks for MCP clients.
+    // `details` adds the observer's before-and-after crops; `focus` adds what MCP clients use besides the
+    // live frames: full-resolution looks and the visual memory.
     explicit VisualFeed(std::wstring suffix = {}, bool details = false, bool focus = true)
-        : feed_(FeedKind::visual, suffix), detail_(FeedKind::detail, suffix), focus_(std::move(suffix)),
+        : feed_(FeedKind::visual, suffix), detail_(FeedKind::detail, suffix), focus_(suffix), memory_(std::move(suffix)),
           details_(details), focus_wanted_(focus) {}
     bool enable();
     void disable();
@@ -90,6 +117,7 @@ public:
     void clear();
     void push(VisualFrame frame);
     void push_detail(const VisualDetail& detail);
+    void remember(const Keyframe& keyframe) { memory_.remember(keyframe.image); }
     FocusChannel& focus() { return focus_; }
 
 private:
@@ -101,6 +129,7 @@ private:
     LocalFeed feed_;
     LocalFeed detail_;
     FocusChannel focus_;
+    MemoryFeed memory_;
     bool details_;
     bool focus_wanted_;
     std::deque<StoredFrame> frames_;

@@ -1,10 +1,13 @@
 // Self-tests for the capture and vision core. They run under CTest and are kept out of the shipped CLI.
 #include "session/session.hpp"
+#include "vision/keyframes.hpp"
 #include "vision/temporal.hpp"
 #include "integrations/json_text.hpp"
 #include "integrations/local_feed.hpp"
+#include "integrations/ui_structure.hpp"
 
 #include <d3d11_1.h>
+#include <objbase.h>
 
 #include <algorithm>
 #include <array>
@@ -59,6 +62,30 @@ void self_test_memory() {
     std::cout << "Temporal memory self-test passed.\n";
 }
 
+RegionPixels rendered_text(std::uint64_t id, const wchar_t* text, int font_size = 48, int width = 480, int height = 96);
+
+// The synthetic source behind the test feed's focus answers: 640 × 480 pixels whose red and green values are
+// the column and row, so a client can check which pixels it received, with a banner of text for reading.
+// Its place on the desktop is far outside any monitor, so the mouse pointer is never inside it.
+constexpr int synthetic_width = 640, synthetic_height = 480;
+constexpr Rect synthetic_banner{80, 400, 560, 480};
+constexpr RECT synthetic_screen{-90000, -90000, -90000 + synthetic_width, -90000 + synthetic_height};
+
+std::array<std::uint8_t, 3> synthetic_pixel(const RegionPixels& banner, int x, int y, bool flipped) {
+    const auto& area = synthetic_banner;
+    if (x >= area.left && x < area.right && y >= area.top && y < area.bottom) {
+        const auto* bgra = banner.bgra.data() +
+                           (static_cast<std::size_t>(y - area.top) * (area.right - area.left) + (x - area.left)) * 4;
+        return {bgra[2], bgra[1], bgra[0]};
+    }
+    return {static_cast<std::uint8_t>(x), static_cast<std::uint8_t>(y), static_cast<std::uint8_t>(flipped ? 255 : 128)};
+}
+
+VisualFrame solid_frame(Milliseconds time, int width, int height, std::uint8_t value) {
+    return {time, width, height, DXGI_MODE_ROTATION_IDENTITY,
+            std::vector<std::uint8_t>(static_cast<std::size_t>(width) * height * 3, value)};
+}
+
 void self_test_feed(std::string_view identifier = {}) {
     if (!identifier.empty() && (identifier.size() != 32 || !std::ranges::all_of(identifier, [](char ch) {
             return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
@@ -79,6 +106,8 @@ void self_test_feed(std::string_view identifier = {}) {
     visual.push_detail(VisualDetail{{10, 20, 12, 21},
         {2700, 2, 1, DXGI_MODE_ROTATION_IDENTITY, {0, 255, 0, 0, 0, 255}},
         {2800, 2, 1, DXGI_MODE_ROTATION_IDENTITY, {255, 0, 0, 0, 255, 0}}, true});
+    visual.remember(Keyframe{solid_frame(1000, 64, 36, 40)});
+    visual.remember(Keyframe{solid_frame(3000, 64, 36, 200)});
     constexpr Rect region{64, 32, 520, 96};
     TemporalMemory memory;
     memory.remember({{1, 1000, region}, ReadingKind::notice, L"CONEXIÓN PERDIDA"});
@@ -87,14 +116,16 @@ void self_test_feed(std::string_view identifier = {}) {
     memory.remember(CameraMark{1, 2800, 125, -20, 84, 2900});
     memory.remember(SceneMark{1, SceneKind::dark, 3200, 3850});
     const std::array events{Event{Phase::ended, 1200, Activity{1, region, region, 1000, 1100, 1000, 2}}};
-    feed.publish(feed_snapshot("observing", 1, 5000, SourceInfo{0, 640, 480, DXGI_MODE_ROTATION_IDENTITY},
+    const SourcePlace place{synthetic_screen};
+    feed.publish(feed_snapshot("observing", 1, 5000,
+                               SourceInfo{0, synthetic_width, synthetic_height, DXGI_MODE_ROTATION_IDENTITY,
+                                          SourceKind::monitor, 0, place},
                                SessionStats{5000, 16, 0, 1, false}, ReaderStatus{true, L"Test"}, events,
                                memory.review(5000, 5000)));
     std::cout << "Synthetic feed ready\n" << std::flush;
 
-    // Until an empty line, answer focus requests for a 640 × 480 source with a gradient whose red and green
-    // values are the source column and row, so the client can check which pixels it received. Each "flip"
-    // line switches the blue channel, which lets the client watch a region change.
+    // Until an empty line, answer focus requests from the synthetic source. Each "flip" line switches the
+    // blue channel of its gradient, which lets the client watch a region change.
     std::atomic_bool done{false};
     std::atomic_bool flipped{false};
     std::thread input([&] {
@@ -104,34 +135,37 @@ void self_test_feed(std::string_view identifier = {}) {
         }
         done = true;
     });
-    constexpr int source_width = 640, source_height = 480;
+    const auto& banner_area = synthetic_banner;
+    const auto banner = rendered_text(0, L"NEUROVISION 42", 40, banner_area.right - banner_area.left,
+                                      banner_area.bottom - banner_area.top);
     while (!done) {
         if (const auto request = visual.focus().next()) {
-            const auto area = focus_area(request->region, request->max_edge, source_width, source_height);
-            VisualFrame image{5000, 0, 0, DXGI_MODE_ROTATION_IDENTITY, {}};
-            Rect covered{0, 0, source_width, source_height};
-            if (area) {
-                covered = area->region;
+            FocusReply reply{Rect{0, 0, synthetic_width, synthetic_height}, VisualFrame{5000, 0, 0, DXGI_MODE_ROTATION_IDENTITY, {}},
+                             synthetic_width, synthetic_height, place};
+            if (const auto area = focus_area(request->region, request->max_edge, synthetic_width, synthetic_height)) {
+                const auto& covered = area->region;
+                auto& image = reply.image;
+                reply.region = covered;
                 image.width = area->width;
                 image.height = area->height;
                 image.rgb.resize(static_cast<std::size_t>(area->width) * area->height * 3);
                 for (int y = 0; y < area->height; ++y) {
                     for (int x = 0; x < area->width; ++x) {
-                        auto* pixel = image.rgb.data() + (static_cast<std::size_t>(y) * area->width + x) * 3;
-                        pixel[0] = static_cast<std::uint8_t>(covered.left + x * (covered.right - covered.left) / area->width);
-                        pixel[1] = static_cast<std::uint8_t>(covered.top + y * (covered.bottom - covered.top) / area->height);
-                        pixel[2] = flipped ? 255 : 128;
+                        const auto pixel = synthetic_pixel(banner,
+                            covered.left + x * (covered.right - covered.left) / area->width,
+                            covered.top + y * (covered.bottom - covered.top) / area->height, flipped);
+                        std::ranges::copy(pixel, image.rgb.begin() + (static_cast<std::ptrdiff_t>(y) * area->width + x) * 3);
                     }
                 }
             }
-            visual.focus().answer(*request, covered, image);
+            visual.focus().answer(*request, reply);
         }
         Sleep(5);
     }
     input.join();
 }
 
-RegionPixels rendered_text(std::uint64_t id, const wchar_t* text, int font_size = 48, int width = 480, int height = 96) {
+RegionPixels rendered_text(std::uint64_t id, const wchar_t* text, int font_size, int width, int height) {
     BITMAPINFO info{};
     info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
     void* bits = nullptr;
@@ -449,6 +483,72 @@ void self_test() {
     std::cout << "GPU self-test passed: brief flash, fast and slow motion, quiet scene, event memory and native detail.\n";
 }
 
+// A window with a named button and a password field, run on its own thread so UI Automation can query it
+// without waiting on this one.
+void self_test_structure() {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    std::atomic<HWND> created{nullptr};
+    std::thread owner([&] {
+        const auto instance = GetModuleHandleW(nullptr);
+        WNDCLASSW type{};
+        type.lpfnWndProc = DefWindowProcW;
+        type.hInstance = instance;
+        type.lpszClassName = L"NeuroVisionStructureTest";
+        RegisterClassW(&type);
+        const auto window = CreateWindowExW(WS_EX_NOACTIVATE, type.lpszClassName, L"NeuroVision structure test",
+                                            WS_OVERLAPPEDWINDOW | WS_VISIBLE, 120, 120, 420, 220, nullptr, nullptr, instance, nullptr);
+        CreateWindowExW(0, L"BUTTON", L"Start the test", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 20, 20, 180, 40, window,
+                        nullptr, instance, nullptr);
+        CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"hunter2", WS_CHILD | WS_VISIBLE | ES_PASSWORD, 20, 80, 180, 30,
+                        window, nullptr, instance, nullptr);
+        created = window;
+        MSG message;
+        while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        DestroyWindow(window);
+    });
+    while (!created) {
+        Sleep(10);
+    }
+    const auto apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    UiQuery query;
+    query.window = created;
+    GetWindowRect(created, &query.area);
+    const auto windows = describe_ui(query);
+    PostThreadMessageW(GetThreadId(owner.native_handle()), WM_QUIT, 0, 0);
+    owner.join();
+    if (SUCCEEDED(apartment)) {
+        CoUninitialize();
+    }
+    expect(windows.size() == 1 && windows[0].title == L"NeuroVision structure test", "The window must be described");
+    const auto& elements = windows[0].elements;
+    const auto button = std::ranges::find_if(elements, [](const UiElement& element) {
+        return element.role == L"button" && element.name == L"Start the test";
+    });
+    expect(button != elements.end() && button->bounds.right - button->bounds.left >= 150,
+           "UI Automation must report the named button with its size");
+    expect(std::ranges::none_of(elements, [](const UiElement& element) { return element.value.find(L"hunter2") != std::wstring::npos; }),
+           "A password field must never report its value");
+    std::cout << "Window structure self-test passed.\n";
+}
+
+void self_test_keyframes() {
+    KeyframePicker picker;
+    CameraImage dark, light;
+    light.luma.fill(200);
+    auto nudged = light;
+    std::fill_n(nudged.luma.begin(), nudged.luma.size() / 100, std::uint8_t{0});  // 1% of the pixels.
+    expect(picker.due(0, dark), "The first picture must start the visual memory");
+    expect(!picker.due(500, light), "Keyframes must be at least a second apart");
+    expect(picker.due(1500, light), "A noticeable change must add a keyframe");
+    expect(!picker.due(3000, light), "An unchanged picture must add nothing");
+    expect(!picker.due(5000, nudged), "A small change must wait for the longest gap");
+    expect(picker.due(1500 + KeyframePicker::longest_gap, nudged), "A small change must refresh an old memory");
+    std::cout << "Visual memory self-test passed.\n";
+}
+
 void print_layout() {
     const auto mapping = [](const char* key, FeedKind kind) {
         const auto [name, size] = feed_mapping(kind);
@@ -466,6 +566,8 @@ void print_layout() {
     mapping("focus_request", FeedKind::focus_request);
     std::cout << ',';
     mapping("focus", FeedKind::focus);
+    std::cout << ',';
+    mapping("memory", FeedKind::memory);
     std::cout << ",\"frames\":" << shared_frame_limit << ",\"details\":" << shared_detail_limit
               << ",\"width\":" << visual_frame_max_width << ",\"height\":" << visual_frame_max_height
               << ",\"focus_edge\":" << focus_max_edge << ",\"focus_pixels\":" << focus_max_pixels << "}\n";
@@ -490,9 +592,13 @@ int main(int argc, char** argv) {
             self_test_reader();
         } else if (mode == "--layout" && argc == 2) {
             print_layout();
+        } else if (mode == "--keyframes" && argc == 2) {
+            self_test_keyframes();
+        } else if (mode == "--structure" && argc == 2) {
+            self_test_structure();
         } else {
             std::cerr << "Usage: neurovision_selftest --gpu | --memory | --feed [ID] | --camera | --scenes | --reader"
-                         " | --layout\n";
+                         " | --keyframes | --structure | --layout\n";
             return 2;
         }
         return 0;

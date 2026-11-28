@@ -7,8 +7,10 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace neurovision {
 
@@ -30,6 +32,21 @@ struct Reading {
     ReadingKind kind;
     std::wstring text;
 };
+
+struct TextLine {
+    std::wstring text;
+    Rect box;  // In the pixels of the image that was read.
+};
+
+struct TextLayout {
+    std::wstring language;  // BCP-47 tag of the recognizer, such as es-ES.
+    std::vector<TextLine> lines;
+};
+
+// Reads a BGRA image right away with the OCR engine of the user's languages, trying a doubled copy when the
+// letters are tiny. Returns nothing when no recognition language is installed. Call it from a thread in the
+// multithreaded apartment.
+std::optional<TextLayout> read_text(const std::vector<std::uint8_t>& bgra, int width, int height);
 
 class RegionReadback {
 public:
