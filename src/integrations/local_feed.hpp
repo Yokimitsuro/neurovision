@@ -9,6 +9,25 @@ namespace neurovision {
 
 enum class FeedKind { events, visual, detail };
 
+// Shared-memory layout that src/integrations/neurovision_mcp.py reads. tests/test_mcp.py compares the
+// Python constants with these values through `neurovision_selftest --layout`.
+struct FeedMapping {
+    const wchar_t* name;
+    DWORD size;
+};
+
+constexpr FeedMapping feed_mapping(FeedKind kind) {
+    switch (kind) {
+    case FeedKind::visual: return {L"Local\\NeuroVisionVisualV1", 4 * 1024 * 1024};
+    case FeedKind::detail: return {L"Local\\NeuroVisionDetailV2", 2 * 1024 * 1024};
+    case FeedKind::events: break;
+    }
+    return {L"Local\\NeuroVisionFeedV1", 512 * 1024};
+}
+
+inline constexpr std::size_t shared_frame_limit = 12;
+inline constexpr std::size_t shared_detail_limit = 4;
+
 class LocalFeed {
 public:
     explicit LocalFeed(FeedKind kind = FeedKind::events, std::wstring suffix = {})

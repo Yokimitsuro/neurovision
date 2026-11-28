@@ -1,4 +1,5 @@
 #include "desktop/desktop_ui.hpp"
+#include "desktop/choices.hpp"
 #include "desktop/source_picker.hpp"
 #include "desktop/text_format.hpp"
 
@@ -53,8 +54,7 @@ void DesktopUi::refresh_monitors() {
     monitors_changed_ = false;
     LRESULT restored = 0;
     if (kind != SourceKind::monitor) {
-        constexpr std::array others{SourceKind::video_file, SourceKind::window, SourceKind::region, SourceKind::camera};
-        restored = static_cast<LRESULT>(monitors_.size() + (std::ranges::find(others, kind) - others.begin()));
+        restored = static_cast<LRESULT>(monitors_.size() + position(extra_sources, kind));
     } else {
         const auto same = std::ranges::find_if(monitors_, [&](const Monitor& monitor) {
             return device == monitor.description.DeviceName;
@@ -78,8 +78,7 @@ void DesktopUi::refresh_status() {
     }
     SetWindowTextW(status_, t(status));
     const auto choice = selected_kind();
-    constexpr std::array start_labels{Text::start, Text::open_video, Text::choose_window, Text::choose_region, Text::choose_camera};
-    const auto idle_button = start_labels[static_cast<std::size_t>(choice)];
+    const auto idle_button = start_label(choice);
     SetWindowTextW(start_, t(stopping_ ? Text::stopping_button : (observer_.joinable() ? Text::stop : idle_button)));
     auto sharing = visual_error_ ? Text::visual_error : (visual_feed_.enabled() ? Text::visual_on :
                          (feed_.enabled() ? Text::feed_on : (feed_error_ ? Text::feed_error : Text::local_only)));
@@ -130,9 +129,7 @@ void DesktopUi::refresh_status() {
         resolution = t(video_session_ ? Text::loading_video : Text::connecting);
     } else {
         const auto monitor_hint = monitor_error_ ? Text::monitor_error : (monitors_.empty() ? Text::no_monitor : Text::pick_monitor);
-        const std::array hints{monitor_hint, Text::select_video, Text::window_selection_hint, Text::region_selection_hint,
-                               Text::camera_selection_hint};
-        resolution = t(hints[static_cast<std::size_t>(choice)]);
+        resolution = t(source_hint(choice, monitor_hint));
     }
     SetWindowTextW(resolution_, resolution.c_str());
 
@@ -164,11 +161,8 @@ void DesktopUi::refresh_status() {
 
 SourceKind DesktopUi::selected_kind() const {
     const auto offset = SendMessageW(monitor_, CB_GETCURSEL, 0, 0) - static_cast<LRESULT>(monitors_.size());
-    if (offset == 0) return SourceKind::video_file;
-    if (offset == 1) return SourceKind::window;
-    if (offset == 2) return SourceKind::region;
-    if (offset == 3) return SourceKind::camera;
-    return SourceKind::monitor;
+    if (offset < 0 || static_cast<std::size_t>(offset) >= extra_sources.size()) return SourceKind::monitor;
+    return extra_sources[static_cast<std::size_t>(offset)];
 }
 
 std::optional<std::filesystem::path> DesktopUi::choose_video() const {

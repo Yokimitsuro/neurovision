@@ -54,6 +54,8 @@ LANGUAGES = {
 }
 inference_timeout = 90
 invalid_reply_notice = 3
+first_retry_s = 6  # Doubles after each failure up to longest_retry_s.
+longest_retry_s = 60
 
 
 class LocalModel:
@@ -424,7 +426,7 @@ def reason(model, language, suffix, narrative, work, done, errors, remote, histo
             try:
                 reply = complete(*args)
             except TemporaryError as error:
-                retry_wait = min(60, retry_wait * 2 or 6)
+                retry_wait = min(longest_retry_s, retry_wait * 2 or first_retry_s)
                 next_attempt = time.monotonic() + retry_wait
                 emit('retry', str(error))
                 continue
@@ -460,9 +462,9 @@ def reason(model, language, suffix, narrative, work, done, errors, remote, histo
                     results = batch_alerts(reply, len(scenes))
                     if all(result is MISSING for result in results):
                         batch_limit = 1
-                except (HTTPError, ObserverError) as error:
-                    if (getattr(error, 'code', None) not in (400, 413, 422)
-                            and str(error) not in ('codex_failed', 'invalid_reply', 'http|400', 'http|413', 'http|422')):
+                except ObserverError as error:
+                    # Providers map HTTP failures to codes; these mean the grouped request itself was refused.
+                    if str(error) not in ('codex_failed', 'invalid_reply', 'http|400', 'http|413', 'http|422'):
                         raise
                     batch_limit = 1
             for scene, notice in zip(scenes, results):

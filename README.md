@@ -161,6 +161,7 @@ El observador local usa los pesos Qwen3‑VL 2B Instruct GGUF y llama.cpp para V
 | `src/cli/` | Entrada del ejecutable de consola. |
 | `tests/` | Pruebas de idioma, avisos, cronología, teclado, lectura y comunicación MCP. |
 | `assets/` | Logotipo original en PNG transparente e icono de Windows en varios tamaños. |
+| `samples/` | Vídeo de prueba y un análisis de ejemplo; el vídeo no se guarda en git. |
 
 El logotipo se creó con el generador de imágenes integrado. El archivo ICO usa la misma imagen ajustada a los tamaños de Windows.
 
@@ -204,7 +205,7 @@ También puedes observar una ventana por parte de su título o una cámara por s
 
 `--list` enumera los monitores de la sesión. Tras escoger el índice, puedes omitir `--seconds` para observar hasta pulsar `Ctrl+C`. Redirige la salida a un archivo o a un consumidor. Si muestras los eventos en el mismo monitor observado, el texto de la consola genera actividad visual por sí mismo.
 
-La prueba `--self-test` dibuja texturas en la GPU y comprueba un destello de un fotograma, una región móvil, una escena estática y la conservación de los dos eventos. Puede ejecutarse sin observar el escritorio.
+Las autopruebas están en un ejecutable aparte, `build\Release\neurovision_selftest.exe`, que no se instala. `ctest` las ejecuta todas; por ejemplo, `--gpu` dibuja texturas en la GPU y comprueba un destello de un fotograma, una región móvil, una escena estática y la conservación de los dos eventos sin observar el escritorio.
 
 ## Qué produce el motor
 

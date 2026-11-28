@@ -1,18 +1,23 @@
 """Check the change gate independently of model latency or desktop contents."""
 import json
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from queue import Empty, Queue
 import sys
 from threading import Event
 from unittest.mock import patch
 
+if not __debug__:
+    raise SystemExit('These checks use assert; run them without -O.')
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'integrations'))
 from http.client import IncompleteRead
 from urllib.error import HTTPError
+import neurovision_ai
 from neurovision_ai import (Alerts, ChangeGate, LocalModel, MISSING, ObservationMemory, PendingFrames, Scene,
                             batch_alerts, emit, json_reply, observe, parse_alert, reason, scene_prompt, test_vision)
-from observer_backends import ANTHROPIC_URL, HttpObserver, ObserverError, TemporaryError, batch_parts
+from observer_backends import (ANTHROPIC_URL, CodexObserver, HttpObserver, ObserverError, TemporaryError,
+                               batch_parts)
 
 
 def image(milliseconds, alert=False, cursor=False, recovered=False):
@@ -243,6 +248,56 @@ pending.put(Scene(9, [image(500)], []))
 with patch('neurovision_ai.visual_tip', return_value=(9, True, 0)), patch('neurovision_ai.emit', record):
     reason(broken, 'es', '.fixture', False, pending, done, errors, False)
 assert done.is_set() and isinstance(errors.get_nowait(), IncompleteRead)
+
+# A busy provider is retried with the same scene; the app sees the retry and then the ready state again.
+attempts = iter([TemporaryError('http|503'), '{"alert": true, "message": "Copia terminada."}'])
+
+
+def flaky_explain(self, images, system, prompt):
+    outcome = next(attempts)
+    if isinstance(outcome, Exception):
+        raise outcome
+    return outcome
+
+
+signals, done, errors = [], Event(), Queue()
+pending.put(Scene(9, [image(600)], []))
+with patch('neurovision_ai.visual_tip', return_value=(9, True, 0)), patch('neurovision_ai.emit', record), \
+        patch.object(neurovision_ai, 'first_retry_s', .01):
+    reason(type('Flaky', (), {'explain': flaky_explain})(), 'es', '.fixture', False, pending, done, errors, False)
+assert errors.empty()
+assert signals == [('retry', 'http|503'), ('state', 'ready'), ('alert', 600, 'Copia terminada.')], signals
+
+
+class CodexChild:
+    """Replays app-server output and records what the observer sends."""
+    def __init__(self, lines):
+        self.stdin = StringIO()
+        self.stdout = iter(json.dumps(line) + '\n' for line in lines)
+
+    def sent(self):
+        return [json.loads(line) for line in self.stdin.getvalue().splitlines()]
+
+
+answer_text = '{"alert": true, "message": "Hola"}'
+child = CodexChild([
+    {'id': 1, 'result': {}},
+    {'id': 2, 'result': {'thread': {'id': 'thread-1'}}},
+    {'id': 99, 'method': 'item/commandExecution/requestApproval', 'params': {}},
+    {'id': 3, 'result': {'turn': {'id': 'turn-1'}}},
+    {'method': 'item/completed', 'params': {'turnId': 'turn-1', 'item': {'type': 'agentMessage', 'text': answer_text}}},
+    {'method': 'turn/completed', 'params': {'turn': {'id': 'turn-1', 'status': 'completed'}}},
+])
+assert CodexObserver.turn(child, 'Observe.', [{'type': 'text', 'text': 'Compare.'}], {'type': 'object'}) == answer_text
+sent = child.sent()
+assert [message.get('method') for message in sent] == ['initialize', 'initialized', 'thread/start', 'turn/start', None]
+assert sent[2]['params']['sandbox'] == 'read-only' and sent[2]['params']['approvalPolicy'] == 'never'
+assert sent[3]['params']['outputSchema'] == {'type': 'object'}
+assert sent[4] == {'jsonrpc': '2.0', 'id': 99, 'error': {'code': -32601, 'message': 'Observation only.'}}
+failed = CodexChild([{'id': 1, 'result': {}}, {'id': 2, 'error': {'code': -32000, 'message': 'usage limit'}}])
+expect_error(ObserverError, 'codex_failed', lambda: CodexObserver.turn(failed, 'Observe.', [], {}))
+ended = CodexChild([{'id': 1, 'result': {}}])
+expect_error(TemporaryError, 'codex_ended', lambda: CodexObserver.turn(ended, 'Observe.', [], {}))
 
 output = type('Output', (), {'buffer': BytesIO()})()
 with patch('neurovision_ai.sys.stdout', output):

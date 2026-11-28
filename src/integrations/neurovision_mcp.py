@@ -10,18 +10,21 @@ import time
 import zlib
 
 
+# Shared-memory layout written by src/integrations/local_feed.cpp. tests/test_mcp.py checks that these
+# values match the C++ side through `neurovision_selftest --layout`.
 MAPPING = r"Local\NeuroVisionFeedV1"
 MAPPING_SIZE = 512 * 1024
 VISUAL_MAPPING = r"Local\NeuroVisionVisualV1"
 VISUAL_MAPPING_SIZE = 4 * 1024 * 1024
-DETAIL_MAPPING = r"Local\NeuroVisionDetailV1"
-DETAIL_MAPPING_SIZE = 512 * 1024
 DETAIL_RING_MAPPING = r"Local\NeuroVisionDetailV2"
 DETAIL_RING_SIZE = 2 * 1024 * 1024
+MAX_FRAMES = 12
+MAX_DETAILS = 4
+MAX_WIDTH = 384
+MAX_HEIGHT = 216
 HEADER = struct.Struct("<4sIi")
 VISUAL_HEADER = struct.Struct("<QII")
 FRAME_HEADER = struct.Struct("<QqHHH")
-DETAIL_HEADER = struct.Struct("<QQqqIIHHH")
 DETAIL_RING_HEADER = struct.Struct("<QI")
 DETAIL_ENTRY = struct.Struct("<QqqIIHHHB")
 MODERN = "2026-07-28"
@@ -164,7 +167,7 @@ def read_visual(suffix=""):
     if payload is None or len(payload) < VISUAL_HEADER.size:
         return None
     session_id, count, live = VISUAL_HEADER.unpack_from(payload)
-    if count > 12 or live not in (0, 1):
+    if count > MAX_FRAMES or live not in (0, 1):
         return None
     frames, position = [], VISUAL_HEADER.size
     for _ in range(count):
@@ -173,7 +176,7 @@ def read_visual(suffix=""):
         sequence, time_ms, width, height, rotation = FRAME_HEADER.unpack_from(payload, position)
         position += FRAME_HEADER.size
         end = position + width * height * 3
-        if not 0 < width <= 384 or not 0 < height <= 216 or end > len(payload):
+        if not 0 < width <= MAX_WIDTH or not 0 < height <= MAX_HEIGHT or end > len(payload):
             return None
         metadata = {"sequence": sequence, "time_ms": time_ms, "width": width, "height": height,
                     "dxgi_rotation": rotation}
@@ -190,7 +193,7 @@ def visual_tip(suffix=""):
         if length < VISUAL_HEADER.size:
             return None
         session_id, count, live = VISUAL_HEADER.unpack(ctypes.string_at(address, VISUAL_HEADER.size))
-        if count > 12 or live not in (0, 1):
+        if count > MAX_FRAMES or live not in (0, 1):
             return None
         position, sequence = VISUAL_HEADER.size, 0
         for _ in range(count):
@@ -206,7 +209,7 @@ def visual_tip(suffix=""):
 def detail_images(payload, start, before, after, left, top, width, height, rotation):
     rgb_size = width * height * 3
     middle, end = start + rgb_size, start + 2 * rgb_size
-    if not 0 <= before <= after or not 0 < width <= 384 or not 0 < height <= 216 or end > len(payload):
+    if not 0 <= before <= after or not 0 < width <= MAX_WIDTH or not 0 < height <= MAX_HEIGHT or end > len(payload):
         return None
     common = {"width": width, "height": height, "dxgi_rotation": rotation, "region": (left, top, left + width, top + height)}
     return [
@@ -219,19 +222,10 @@ def read_details(suffix):
     if not suffix:
         return None
     payload = read_mapping(DETAIL_RING_MAPPING + suffix, DETAIL_RING_SIZE)
-    if payload is None:
-        legacy = read_mapping(DETAIL_MAPPING + suffix, DETAIL_MAPPING_SIZE)
-        if legacy is None or len(legacy) < DETAIL_HEADER.size:
-            return None
-        session, sequence, *values = DETAIL_HEADER.unpack_from(legacy)
-        decoded = detail_images(legacy, DETAIL_HEADER.size, *values)
-        if not sequence or decoded is None or decoded[1] != len(legacy):
-            return None
-        return session, [(sequence, decoded[0], False)]
-    if len(payload) < DETAIL_RING_HEADER.size:
+    if payload is None or len(payload) < DETAIL_RING_HEADER.size:
         return None
     session, count = DETAIL_RING_HEADER.unpack_from(payload)
-    if count > 4:
+    if count > MAX_DETAILS:
         return None
     index, previous, scenes = DETAIL_RING_HEADER.size, 0, []
     for _ in range(count):
@@ -245,14 +239,6 @@ def read_details(suffix):
         scenes.append((sequence, images, bool(brief)))
         previous = sequence
     return (session, scenes) if index == len(payload) else None
-
-
-def read_detail(suffix):
-    snapshot = read_details(suffix)
-    if snapshot and snapshot[1]:
-        sequence, images, _ = snapshot[1][-1]
-        return snapshot[0], sequence, images
-    return None
 
 
 def png_image(frame, rgb):

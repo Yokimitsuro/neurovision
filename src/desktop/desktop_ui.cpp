@@ -1,4 +1,5 @@
 #include "desktop/desktop_ui.hpp"
+#include "desktop/choices.hpp"
 #include "desktop/resource.h"
 
 #include <shellapi.h>
@@ -236,7 +237,7 @@ int DesktopUi::run(int show, const std::optional<std::filesystem::path>& video, 
     }
     ShowWindow(window_, show);
     if (video) {
-        SendMessageW(monitor_, CB_SETCURSEL, monitors_.size(), 0);
+        SendMessageW(monitor_, CB_SETCURSEL, monitors_.size() + position(extra_sources, SourceKind::video_file), 0);
         if (ai_video) {
             SendMessageW(mode_control_, CB_SETCURSEL, 1, 0);
             Button_SetCheck(assistant_switch_, BST_CHECKED);

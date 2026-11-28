@@ -12,17 +12,7 @@
 namespace neurovision {
 namespace {
 
-struct Mapping { const wchar_t* data; DWORD size; };
-
-constexpr Mapping names(FeedKind kind) {
-    if (kind == FeedKind::visual) {
-        return {L"Local\\NeuroVisionVisualV1", 4 * 1024 * 1024};
-    }
-    if (kind == FeedKind::detail) {
-        return {L"Local\\NeuroVisionDetailV2", 2 * 1024 * 1024};
-    }
-    return {L"Local\\NeuroVisionFeedV1", 512 * 1024};
-}
+constexpr FeedMapping names(FeedKind kind) { return feed_mapping(kind); }
 constexpr std::uint32_t magic = 0x3146564E;  // NVF1
 
 struct Header {
@@ -100,6 +90,17 @@ void reading(std::ostream& output, const Reading& item) {
     output << '}';
 }
 
+const char* source_kind_name(SourceKind kind) {
+    switch (kind) {
+    case SourceKind::video_file: return "video_file";
+    case SourceKind::window: return "window";
+    case SourceKind::region: return "region";
+    case SourceKind::camera: return "camera";
+    case SourceKind::monitor: break;
+    }
+    return "monitor";
+}
+
 const char* phase_name(Phase phase) {
     switch (phase) {
     case Phase::started: return "started";
@@ -124,7 +125,7 @@ bool LocalFeed::enable() {
     }
     SECURITY_ATTRIBUTES security{sizeof(security), descriptor, FALSE};
     const auto mapping = names(kind_);
-    const auto data_name = std::wstring(mapping.data) + suffix_;
+    const auto data_name = std::wstring(mapping.name) + suffix_;
     const auto lock_name = data_name + L"_lock";
     mutex_ = CreateMutexW(&security, FALSE, lock_name.c_str());
     if (mutex_) {
@@ -226,11 +227,12 @@ void VisualFeed::clear() {
 }
 
 void VisualFeed::push(VisualFrame frame) {
-    if (!enabled() || frame.width <= 0 || frame.width > 384 || frame.height <= 0 || frame.height > 216 ||
+    if (!enabled() || frame.width <= 0 || frame.width > visual_frame_max_width || frame.height <= 0 ||
+        frame.height > visual_frame_max_height ||
         frame.rgb.size() != static_cast<std::size_t>(frame.width * frame.height * 3)) {
         return;
     }
-    if (frames_.size() == 12) {
+    if (frames_.size() == shared_frame_limit) {
         frames_.pop_front();
     }
     frames_.push_back({++sequence_, std::move(frame)});
@@ -239,7 +241,7 @@ void VisualFeed::push(VisualFrame frame) {
 
 void VisualFeed::push_detail(const VisualDetail& focus) {
     if (!detail_.enabled() || !live_) return;
-    if (detail_frames_.size() == 4) {
+    if (detail_frames_.size() == shared_detail_limit) {
         detail_frames_.pop_front();
     }
     detail_frames_.push_back({++detail_sequence_, focus});
@@ -309,10 +311,9 @@ std::string feed_snapshot(std::string_view state, std::uint64_t session_id, Mill
            << ",\"session_time_ms\":" << time << ",\"frames_processed\":" << stats.frames
            << ",\"frames_coalesced\":" << stats.coalesced << ",\"source\":";
     if (source) {
-        constexpr std::array kind_names{"monitor", "video_file", "window", "region", "camera"};
         output << "{\"width\":" << source->width << ",\"height\":" << source->height
                << ",\"dxgi_rotation\":" << source->rotation << ",\"kind\":\""
-               << kind_names[static_cast<std::size_t>(source->kind)]
+               << source_kind_name(source->kind)
                << "\",\"duration_ms\":" << source->duration << '}';
     } else {
         output << "null";

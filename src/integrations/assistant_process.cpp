@@ -81,6 +81,16 @@ void read_messages(HANDLE input, const AssistantProcess::Sink& sink) {
     sink({AssistantSignal::stopped, 0, {}});
 }
 
+const char* provider_name(AssistantProvider provider) {
+    switch (provider) {
+    case AssistantProvider::codex: return "codex";
+    case AssistantProvider::claude: return "claude";
+    case AssistantProvider::compatible: return "compatible";
+    case AssistantProvider::local: break;
+    }
+    return "local";
+}
+
 bool store_alias_folder(std::wstring folder) {
     while (!folder.empty() && (folder.back() == L'\\' || folder.back() == L'/')) {
         folder.pop_back();
@@ -206,9 +216,8 @@ AssistantStart AssistantProcess::start(const std::wstring& identifier, const wch
     }
     child_output.reset();
     child_input.reset();
-    constexpr std::array providers{"local", "codex", "claude", "compatible"};
     std::ostringstream json;
-    json << "{\"provider\":\"" << providers[static_cast<std::size_t>(settings.provider)]
+    json << "{\"provider\":\"" << provider_name(settings.provider)
          << "\",\"narrative\":" << std::boolalpha << settings.narrative << ",\"endpoint\":";
     write_json_text(json, settings.endpoint);
     json << ",\"model\":";

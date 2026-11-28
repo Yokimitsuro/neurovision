@@ -35,6 +35,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 )hlsl";
 
+constexpr int detail_margin = 64;
+
 std::optional<Rect> small_change(const TextureDelta& source, std::span<const std::uint32_t> changes) {
     const int columns = (source.width() + tile_size - 1) / tile_size;
     Rect bounds{source.width(), source.height(), 0, 0};
@@ -67,7 +69,8 @@ std::optional<VisualDetail> DetailSampler::observe(const TextureDelta& source, s
     auto brief = pending_ && time - changed_ >= 150 ? finish(source.previous_texture(), previous_time, true) : std::nullopt;
     const int width = bounds->right - bounds->left;
     const int height = bounds->bottom - bounds->top;
-    if (width > 320 || height > 152) {
+    // The crop adds a margin of context around the change and must still fit a shared visual frame.
+    if (width > visual_frame_max_width - detail_margin || height > visual_frame_max_height - detail_margin) {
         clear();
         return brief;
     }
@@ -84,9 +87,9 @@ std::optional<VisualDetail> DetailSampler::observe(const TextureDelta& source, s
         }
         clear();
     }
-    const int text_context_width = std::clamp(source.width() / 10, 256, 384);
-    const int crop_width = std::min(source.width(), std::max(text_context_width, width + 64));
-    const int crop_height = std::min(source.height(), std::max(112, height + 64));
+    const int text_context_width = std::clamp(source.width() / 10, 256, visual_frame_max_width);
+    const int crop_width = std::min(source.width(), std::max(text_context_width, width + detail_margin));
+    const int crop_height = std::min(source.height(), std::max(112, height + detail_margin));
     if (time < next_candidate_ || crop_width * 2 >= source.width() || crop_height * 2 >= source.height()) return brief;
     const int left = std::clamp((bounds->left + bounds->right - crop_width) / 2, 0, source.width() - crop_width);
     const int top = std::clamp((bounds->top + bounds->bottom - crop_height) / 2, 0, source.height() - crop_height);
@@ -173,7 +176,8 @@ void VisualSampler::initialize() {
 }
 
 void VisualSampler::resize(int source_width, int source_height) {
-    const double scale = std::min({1.0, 384.0 / source_width, 216.0 / source_height});
+    const double scale = std::min({1.0, static_cast<double>(visual_frame_max_width) / source_width,
+                                   static_cast<double>(visual_frame_max_height) / source_height});
     const auto width = std::max(1, static_cast<int>(source_width * scale + .5));
     const auto height = std::max(1, static_cast<int>(source_height * scale + .5));
     if (width == width_ && height == height_) {

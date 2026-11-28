@@ -139,6 +139,10 @@ private:
     HBRUSH base_ = CreateSolidBrush(style::background), header_ = CreateSolidBrush(style::header_color), panel_ = CreateSolidBrush(style::white);
     HBRUSH stat_card_ = CreateSolidBrush(style::stat_card_color);
     UINT dpi_ = style::base_dpi;
+    // Threads below post into this queue, so it is declared first and destroyed after all of them.
+    std::mutex mutex_;
+    std::deque<UiUpdate> updates_;
+    std::size_t queued_images_ = 0;
     std::vector<Monitor> monitors_;
     std::map<std::uint64_t, Row> rows_;
     TemporalMemory memory_;
@@ -165,9 +169,6 @@ private:
     bool monitors_changed_ = false;
     std::vector<std::uint64_t> visible_;
     std::uint64_t selected_ = 0;
-    std::mutex mutex_;
-    std::deque<UiUpdate> updates_;
-    std::size_t queued_images_ = 0;
     std::jthread observer_;
     std::optional<SourceInfo> source_;
     std::optional<ReaderStatus> reader_info_;

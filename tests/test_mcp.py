@@ -7,9 +7,13 @@ import subprocess
 import sys
 import uuid
 
+if not __debug__:
+    raise SystemExit("These checks use assert; run them without -O.")
+
 SERVER = Path(__file__).resolve().parents[1] / 'src' / 'integrations' / 'neurovision_mcp.py'
 sys.path.insert(0, str(SERVER.parent))
-from neurovision_mcp import read_detail, read_details, visual_tip
+import neurovision_mcp
+from neurovision_mcp import read_details, visual_tip
 
 IDENTIFIER = uuid.uuid4().hex
 
@@ -62,10 +66,23 @@ def status():
     return responses[3]["result"]["structuredContent"]
 
 
+def layout_matches():
+    # The C++ writer and this reader are maintained separately; their shared constants must agree.
+    layout = json.loads(subprocess.check_output([sys.argv[1], "--layout"], encoding="utf-8", timeout=5))
+    assert (layout["events"]["name"], layout["events"]["size"]) == (neurovision_mcp.MAPPING, neurovision_mcp.MAPPING_SIZE)
+    assert (layout["visual"]["name"], layout["visual"]["size"]) == (
+        neurovision_mcp.VISUAL_MAPPING, neurovision_mcp.VISUAL_MAPPING_SIZE)
+    assert (layout["detail"]["name"], layout["detail"]["size"]) == (
+        neurovision_mcp.DETAIL_RING_MAPPING, neurovision_mcp.DETAIL_RING_SIZE)
+    assert (layout["frames"], layout["details"], layout["width"], layout["height"]) == (
+        neurovision_mcp.MAX_FRAMES, neurovision_mcp.MAX_DETAILS, neurovision_mcp.MAX_WIDTH, neurovision_mcp.MAX_HEIGHT)
+
+
 def main():
+    layout_matches()
     survives_malformed_input()
     assert not status()["available"], "The private test feed must start closed"
-    process = subprocess.Popen([sys.argv[1], "--self-test-feed", IDENTIFIER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    process = subprocess.Popen([sys.argv[1], "--feed", IDENTIFIER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, encoding="utf-8")
     try:
         assert process.stdout.readline().strip() == "Synthetic feed ready", "Test publisher did not start"
@@ -110,7 +127,7 @@ def main():
         (sequence, detail, brief), (next_sequence, replacement, next_brief) = history
         assert detail_session == current["session_id"] and sequence == 1
         assert next_sequence == 2 and not brief and next_brief
-        assert read_detail("." + IDENTIFIER) == (detail_session, next_sequence, replacement)
+        assert next_sequence == history[-1][0] and replacement == history[-1][1]
         assert [frame["time_ms"] for frame, _ in replacement] == [2700, 2800]
         assert [frame["view"] for frame, _ in detail] == ["detail_before", "detail_after"]
         assert [frame["time_ms"] for frame, _ in detail] == [2600, 2700]

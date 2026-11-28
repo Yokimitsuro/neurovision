@@ -1,4 +1,5 @@
 #include "desktop/desktop_ui.hpp"
+#include "desktop/choices.hpp"
 #include "desktop/resource.h"
 #include "desktop/text_format.hpp"
 
@@ -28,23 +29,23 @@ std::wstring start_failure(AssistantStart result) {
 
 void DesktopUi::select_provider() {
     const auto selected = SendMessageW(provider_control_, CB_GETCURSEL, 0, 0);
-    if (selected < 0 || selected > static_cast<int>(AssistantProvider::compatible)) {
+    if (selected < 0 || static_cast<std::size_t>(selected) >= provider_order.size()) {
         return;
     }
-    const auto next = static_cast<AssistantProvider>(selected);
+    const auto next = provider_order[static_cast<std::size_t>(selected)];
     if (next == assistant_provider_) {
         return;
     }
     // Arrow keys and the mouse wheel change the selection one step at a time. Each provider keeps its own
     // fields in memory, so a key is never sent to another provider and browsing does not erase it.
-    provider_inputs_[static_cast<std::size_t>(assistant_provider_)] = {control_text(endpoint_), control_text(model_),
+    provider_inputs_[position(provider_order, assistant_provider_)] = {control_text(endpoint_), control_text(model_),
                                                                        control_text(key_)};
     assistant_provider_ = next;
     stop_assistant();
     reset_connection_test();
     remembered_alerts_ = 0;
     Button_SetCheck(assistant_switch_, BST_UNCHECKED);
-    const auto& restored = provider_inputs_[static_cast<std::size_t>(next)];
+    const auto& restored = provider_inputs_[position(provider_order, next)];
     const bool default_model = restored.model.empty() && next == AssistantProvider::claude;
     SetWindowTextW(endpoint_, restored.endpoint.c_str());
     SetWindowTextW(key_, restored.key.c_str());
@@ -60,9 +61,7 @@ void DesktopUi::refresh_assistant_controls() {
     const bool compatible = assistant_provider_ == AssistantProvider::compatible;
     const bool credentials = compatible || assistant_provider_ == AssistantProvider::claude;
     const bool editable = !assistant_pixels_.load();
-    constexpr std::array hints{Text::assistant_hint, Text::observer_codex_hint, Text::observer_claude_hint,
-                               Text::observer_compatible_hint};
-    SetWindowTextW(alerts_hint_, t(hints[static_cast<std::size_t>(assistant_provider_)]));
+    SetWindowTextW(alerts_hint_, t(provider_hint(assistant_provider_)));
     SetWindowTextW(key_label_, t(compatible ? Text::observer_optional_key : Text::observer_key));
     for (const auto child : {alerts_title_, alerts_hint_, alerts_view_, provider_label_, provider_control_, mode_label_, mode_control_,
                              test_button_, test_result_}) {

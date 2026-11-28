@@ -1,4 +1,5 @@
 #include "desktop/desktop_ui.hpp"
+#include "desktop/choices.hpp"
 #include "desktop/preferences.hpp"
 
 #include <algorithm>
@@ -79,8 +80,8 @@ void DesktopUi::refresh_labels() {
                            std::to_wstring(rect.right - rect.left) + L" × " + std::to_wstring(rect.bottom - rect.top);
         SendMessageW(monitor_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(entry.c_str()));
     }
-    for (const auto kind : {Text::video_source, Text::window_source, Text::region_source, Text::camera_source}) {
-        SendMessageW(monitor_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t(kind)));
+    for (const auto kind : extra_sources) {
+        SendMessageW(monitor_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t(source_label(kind))));
     }
     SendMessageW(monitor_, CB_SETCURSEL, monitor_selection, 0);
 
@@ -97,10 +98,10 @@ void DesktopUi::refresh_labels() {
     }
     SendMessageW(mode_control_, CB_SETCURSEL, mode_selection, 0);
     SendMessageW(provider_control_, CB_RESETCONTENT, 0, 0);
-    for (const auto choice : {Text::observer_local, Text::observer_codex, Text::observer_claude, Text::observer_compatible}) {
-        SendMessageW(provider_control_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t(choice)));
+    for (const auto provider : provider_order) {
+        SendMessageW(provider_control_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t(provider_label(provider))));
     }
-    SendMessageW(provider_control_, CB_SETCURSEL, static_cast<WPARAM>(assistant_provider_), 0);
+    SendMessageW(provider_control_, CB_SETCURSEL, position(provider_order, assistant_provider_), 0);
     refresh_assistant_controls();
 
     int column = 0;

@@ -5,6 +5,10 @@
 
 namespace neurovision {
 
+// Largest reduced frame and detail crop. Readers of the shared visual feed check the same limits.
+inline constexpr int visual_frame_max_width = 384;
+inline constexpr int visual_frame_max_height = 216;
+
 struct VisualFrame {
     Milliseconds time = 0;
     int width = 0;
