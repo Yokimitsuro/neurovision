@@ -1,0 +1,290 @@
+{
+  "video": "2026-11-25 18-10-50.mp4",
+  "source": {
+    "type": "source",
+    "time_ms": 0,
+    "source_kind": "video_file",
+    "duration_ms": 375600,
+    "width": 1280,
+    "height": 720,
+    "dxgi_rotation": 1
+  },
+  "summary": {
+    "type": "session_end",
+    "time_ms": 375583,
+    "frames_processed": 22534,
+    "frames_coalesced": 0,
+    "retained_events": 128
+  },
+  "analysis_seconds": 191.88,
+  "marker_counts": {
+    "scene_change": 28,
+    "near_static": 2,
+    "near_dark": 2,
+    "abrupt_shift": 1
+  },
+  "markers": [
+    {
+      "type": "scene_mark",
+      "scene_id": 1,
+      "time_ms": 3217,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 70
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 2,
+      "time_ms": 17650,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 59
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 3,
+      "time_ms": 20983,
+      "kind": "near_static",
+      "end_time_ms": 24533
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 4,
+      "time_ms": 27300,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 85
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 5,
+      "time_ms": 34000,
+      "kind": "near_dark",
+      "end_time_ms": 37617
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 6,
+      "time_ms": 41967,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 69
+    },
+    {
+      "type": "camera_mark",
+      "camera_id": 1,
+      "time_ms": 64950,
+      "kind": "abrupt_shift",
+      "x_per_mille": -6,
+      "y_per_mille": 72,
+      "match_improvement_percent": 44,
+      "return_time_ms": null
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 7,
+      "time_ms": 73600,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 64
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 8,
+      "time_ms": 76200,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 63
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 9,
+      "time_ms": 88850,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 56
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 10,
+      "time_ms": 97750,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 66
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 11,
+      "time_ms": 163017,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 67
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 12,
+      "time_ms": 180233,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 62
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 13,
+      "time_ms": 188400,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 66
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 14,
+      "time_ms": 189383,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 66
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 15,
+      "time_ms": 195667,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 62
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 16,
+      "time_ms": 210250,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 70
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 17,
+      "time_ms": 233400,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 60
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 18,
+      "time_ms": 244783,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 66
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 19,
+      "time_ms": 263083,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 73
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 20,
+      "time_ms": 267200,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 81
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 21,
+      "time_ms": 269300,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 62
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 22,
+      "time_ms": 294567,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 64
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 23,
+      "time_ms": 299067,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 67
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 24,
+      "time_ms": 300100,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 64
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 25,
+      "time_ms": 300967,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 65
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 26,
+      "time_ms": 301667,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 59
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 27,
+      "time_ms": 302233,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 58
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 28,
+      "time_ms": 302767,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 61
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 29,
+      "time_ms": 349683,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 99
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 30,
+      "time_ms": 366050,
+      "kind": "near_static",
+      "end_time_ms": 368367
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 31,
+      "time_ms": 369333,
+      "kind": "scene_change",
+      "end_time_ms": null,
+      "changed_percent": 66
+    },
+    {
+      "type": "scene_mark",
+      "scene_id": 32,
+      "time_ms": 373283,
+      "kind": "near_dark",
+      "end_time_ms": 374933
+    }
+  ]
+}

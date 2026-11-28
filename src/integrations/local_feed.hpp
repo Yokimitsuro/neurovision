@@ -1,0 +1,66 @@
+#pragma once
+
+#include "session/session.hpp"
+#include "vision/temporal.hpp"
+
+namespace neurovision {
+
+enum class FeedKind { events, visual, detail };
+
+class LocalFeed {
+public:
+    explicit LocalFeed(FeedKind kind = FeedKind::events, std::wstring suffix = {})
+        : kind_(kind), suffix_(std::move(suffix)) {}
+    ~LocalFeed();
+    LocalFeed(const LocalFeed&) = delete;
+    LocalFeed& operator=(const LocalFeed&) = delete;
+
+    bool enable();
+    void disable();
+    bool enabled() const { return view_ != nullptr; }
+    void publish(std::string_view payload);
+
+private:
+    FeedKind kind_;
+    std::wstring suffix_;
+    HANDLE mapping_ = nullptr;
+    HANDLE mutex_ = nullptr;
+    void* view_ = nullptr;
+};
+
+class VisualFeed {
+public:
+    explicit VisualFeed(std::wstring suffix = {}, bool details = false)
+        : feed_(FeedKind::visual, suffix), detail_(FeedKind::detail, std::move(suffix)), details_(details) {}
+    bool enable();
+    void disable();
+    bool enabled() const { return feed_.enabled(); }
+    void begin(std::uint64_t session_id);
+    void finish();
+    void clear();
+    void push(VisualFrame frame);
+    void push_detail(const VisualDetail& detail);
+
+private:
+    void publish();
+    void publish_details();
+
+    struct StoredFrame { std::uint64_t sequence; VisualFrame frame; };
+    struct StoredDetail { std::uint64_t sequence; VisualDetail detail; };
+    LocalFeed feed_;
+    LocalFeed detail_;
+    bool details_;
+    std::deque<StoredFrame> frames_;
+    std::deque<StoredDetail> detail_frames_;
+    std::uint64_t session_id_ = 0;
+    std::uint64_t sequence_ = 0;
+    std::uint64_t detail_sequence_ = 0;
+    bool live_ = false;
+};
+
+std::string feed_snapshot(std::string_view state, std::uint64_t session_id, Milliseconds time,
+                          const std::optional<SourceInfo>& source, const SessionStats& stats,
+                          const std::optional<ReaderStatus>& reader, std::span<const Event> events,
+                          const MemoryReport& report);
+
+}  // namespace neurovision

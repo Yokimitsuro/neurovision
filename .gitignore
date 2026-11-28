@@ -1,0 +1,9 @@
+/build/
+/events.ndjson
+/NeuroVision.exe
+/NeuroVision.ini
+/cli/
+__pycache__/
+/vision-engine/
+/NeuroVision Directo.exe
+*.mp4
