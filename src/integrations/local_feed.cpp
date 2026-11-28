@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <optional>
+#include <string>
 #include <sstream>
 #include <type_traits>
 
@@ -46,8 +48,28 @@ private:
     char* at_;
 };
 
+// Reads the little-endian fields that a client wrote, in order.
+class Reader {
+public:
+    explicit Reader(std::string_view source) : at_(source.data()) {}
+
+    template<typename Integer>
+    Integer number() {
+        std::make_unsigned_t<Integer> bytes = 0;
+        for (std::size_t i = 0; i < sizeof(Integer); ++i) {
+            bytes |= static_cast<std::make_unsigned_t<Integer>>(static_cast<unsigned char>(*at_++)) << (8 * i);
+        }
+        return static_cast<Integer>(bytes);
+    }
+
+private:
+    const char* at_;
+};
+
 constexpr std::size_t frame_header_size = 8 + 8 + 2 + 2 + 2;
 constexpr std::size_t detail_header_size = 8 + 8 + 8 + 4 + 4 + 2 + 2 + 2 + 1;
+constexpr std::size_t focus_request_size = 8 + 4 * 4 + 2;           // id, region, longest edge.
+constexpr std::size_t focus_header_size = 8 + 8 + 4 * 4 + 2 + 2 + 2;  // id, time, region, size, rotation.
 
 PSECURITY_DESCRIPTOR private_descriptor() {
     HANDLE token = nullptr;
@@ -171,8 +193,11 @@ void LocalFeed::publish(std::size_t size, const std::function<void(char*)>& writ
         return;
     }
     // A new image follows within 70 ms, so a busy reader only costs one visual frame. The event snapshot is
-    // republished only when it changes, so it waits briefly instead of leaving readers a stale state.
-    const DWORD patience = kind_ == FeedKind::visual ? 0 : (kind_ == FeedKind::detail ? 15 : 20);
+    // republished only when it changes, so it waits briefly instead of leaving readers a stale state. A focus
+    // answer is waited for by a client, so it waits longest.
+    const DWORD patience = kind_ == FeedKind::visual ? 0 :
+                           kind_ == FeedKind::detail ? 15 :
+                           kind_ == FeedKind::focus ? 60 : 20;
     const auto locked = WaitForSingleObject(mutex_, patience);
     if (locked != WAIT_OBJECT_0 && locked != WAIT_ABANDONED) {
         return;
@@ -185,12 +210,100 @@ void LocalFeed::publish(std::size_t size, const std::function<void(char*)>& writ
     ReleaseMutex(mutex_);
 }
 
+std::optional<std::string> LocalFeed::read() const {
+    if (!enabled()) {
+        return std::nullopt;
+    }
+    const auto locked = WaitForSingleObject(mutex_, 0);
+    if (locked != WAIT_OBJECT_0 && locked != WAIT_ABANDONED) {
+        return std::nullopt;
+    }
+    std::optional<std::string> payload;
+    const auto& header = *static_cast<const Header*>(view_);
+    // An abandoned lock means the writer stopped midway, so its payload may be incomplete.
+    if (locked == WAIT_OBJECT_0 && header.marker == magic && header.active == 1 &&
+        header.length <= names(kind_).size - sizeof(Header)) {
+        payload.emplace(static_cast<const char*>(view_) + sizeof(Header), header.length);
+    }
+    ReleaseMutex(mutex_);
+    return payload;
+}
+
+bool FocusChannel::enable() {
+    const std::lock_guard guard(lock_);
+    if (!requests_.enable()) {
+        return false;
+    }
+    if (!images_.enable()) {
+        requests_.disable();
+        return false;
+    }
+    last_request_ = 0;  // A new request feed starts counting again.
+    return true;
+}
+
+void FocusChannel::disable() {
+    const std::lock_guard guard(lock_);
+    requests_.disable();
+    images_.disable();
+}
+
+bool FocusChannel::enabled() const {
+    const std::lock_guard guard(lock_);
+    return images_.enabled();
+}
+
+std::optional<FocusRequest> FocusChannel::next() {
+    const std::lock_guard guard(lock_);
+    const auto payload = requests_.read();
+    if (!payload || payload->size() != focus_request_size) {
+        return std::nullopt;
+    }
+    Reader fields(*payload);
+    FocusRequest request;
+    request.id = fields.number<std::uint64_t>();
+    request.region.left = fields.number<std::int32_t>();
+    request.region.top = fields.number<std::int32_t>();
+    request.region.right = fields.number<std::int32_t>();
+    request.region.bottom = fields.number<std::int32_t>();
+    request.max_edge = fields.number<std::uint16_t>();
+    if (request.id <= last_request_) {
+        return std::nullopt;
+    }
+    last_request_ = request.id;
+    return request;
+}
+
+void FocusChannel::answer(const FocusRequest& request, const Rect& region, const VisualFrame& image) {
+    const std::lock_guard guard(lock_);
+    images_.publish(focus_header_size + image.rgb.size(), [&](char* target) {
+        Writer payload(target);
+        payload.number(request.id);
+        payload.number(image.time);
+        payload.number(static_cast<std::int32_t>(region.left));
+        payload.number(static_cast<std::int32_t>(region.top));
+        payload.number(static_cast<std::int32_t>(region.right));
+        payload.number(static_cast<std::int32_t>(region.bottom));
+        payload.number(static_cast<std::uint16_t>(image.width));
+        payload.number(static_cast<std::uint16_t>(image.height));
+        payload.number(static_cast<std::uint16_t>(image.rotation));
+        payload.pixels(image.rgb);
+    });
+}
+
+FocusPort FocusChannel::port() {
+    return {[this] { return next(); },
+            [this](const FocusRequest& request, const Rect& region, const VisualFrame& image) {
+                answer(request, region, image);
+            }};
+}
+
 bool VisualFeed::enable() {
     if (!feed_.enable()) {
         return false;
     }
-    if (details_ && !detail_.enable()) {
-        feed_.disable();
+    if ((details_ && !detail_.enable()) || (focus_wanted_ && !focus_.enable())) {
+        disable();
         return false;
     }
     publish();
@@ -200,6 +313,7 @@ bool VisualFeed::enable() {
 void VisualFeed::disable() {
     feed_.disable();
     detail_.disable();
+    focus_.disable();
     frames_.clear();
     detail_frames_.clear();
 }

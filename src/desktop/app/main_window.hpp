@@ -115,7 +115,7 @@ private:
     SessionRecord record_;
     Sharing sharing_;
     AssistantController assistant_{queue_};
-    CaptureSession capture_{queue_, sharing_.images_wanted(), assistant_.watching()};
+    CaptureSession capture_{queue_, sharing_.images_wanted(), assistant_.watching(), sharing_.images().focus().port()};
     Notifications notifications_;
     ULONGLONG last_snapshot_ = 0;
 };

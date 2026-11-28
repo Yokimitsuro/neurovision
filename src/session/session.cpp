@@ -88,6 +88,25 @@ void analyze_image(CameraDetector& camera, SceneDetector& scene, Milliseconds ti
     send_scenes(scene.observe(time, image, movement && !movement->return_time), sink);
 }
 
+// Answers the newest focus request from the latest source image, at full resolution when it fits.
+void serve_focus(const FocusPort& port, const TextureDelta& source, AreaSampler& sampler, Milliseconds time,
+                 DXGI_MODE_ROTATION rotation) {
+    if (!port.next || !port.answer || !source.latest_view()) {
+        return;  // Before the first image a request stays pending.
+    }
+    const auto request = port.next();
+    if (!request) {
+        return;
+    }
+    const auto area = focus_area(request->region, request->max_edge, source.width(), source.height());
+    if (!area) {
+        port.answer(*request, Rect{0, 0, source.width(), source.height()}, VisualFrame{time, 0, 0, rotation, {}});
+        return;
+    }
+    port.answer(*request, area->region,
+                sampler.sample(source.latest_view(), area->region, area->width, area->height, time, rotation));
+}
+
 std::unique_ptr<RegionReader> make_reader(bool read_text, const SessionSink& sink) {
     if (!read_text) {
         return {};
@@ -157,14 +176,16 @@ class LiveFrames {
 public:
     LiveFrames(const Gpu& gpu, Perception& perception, RegionReader* reader, CameraDetector& camera,
                SceneDetector& scene, const SessionSink& sink)
-        : visual_(gpu, perception, reader, sink), sampler_(gpu), camera_(camera), scene_(scene), sink_(sink) {}
+        : visual_(gpu, perception, reader, sink), sampler_(gpu), focus_(gpu), camera_(camera), scene_(scene), sink_(sink) {}
 
     void frame(ID3D11Texture2D* texture, Milliseconds time, DXGI_MODE_ROTATION rotation, SourceKind kind, bool detail_enabled) {
         visual_.frame(texture, time, rotation, kind, 0, detail_enabled);
         dirty_ = true;
     }
 
-    void tick(Milliseconds time, DXGI_MODE_ROTATION rotation, const VisualPermission& share_frames, bool detail_enabled) {
+    void tick(Milliseconds time, DXGI_MODE_ROTATION rotation, const VisualSharing& sharing, bool detail_enabled) {
+        serve_focus(sharing.focus, visual_.texture(), focus_, time, rotation);
+        const auto& share_frames = sharing.frames;
         if (time >= next_sample_ && (dirty_ || last_sample_)) {
             if (dirty_) {
                 auto frame = sampler_.sample(visual_.texture(), time, rotation);
@@ -191,6 +212,7 @@ public:
 private:
     VisualPipeline visual_;
     VisualSampler sampler_;
+    AreaSampler focus_;
     CameraDetector& camera_;
     SceneDetector& scene_;
     const SessionSink& sink_;
@@ -203,8 +225,8 @@ private:
 }  // namespace
 
 void observe_monitor(const Monitor& monitor, bool read_text, Milliseconds duration,
-                     const std::function<bool()>& should_stop, const SessionSink& sink,
-                     const VisualPermission& share_frames, const VisualPermission& share_details) {
+                     const std::function<bool()>& should_stop, const SessionSink& sink, const VisualSharing& sharing) {
+    const auto& share_details = sharing.details;
     const Clock clock;
     const auto running = [&] { return !should_stop() && clock.elapsed() < duration; };
     Perception perception;
@@ -238,7 +260,7 @@ void observe_monitor(const Monitor& monitor, bool read_text, Milliseconds durati
                     latest_time = std::max(latest_time, clock.at(frame.presentation));
                     visual.frame(frame.texture.Get(), latest_time, desktop.rotation(), SourceKind::monitor, detail_enabled);
                 }
-                visual.tick(latest_time, desktop.rotation(), share_frames, detail_enabled);
+                visual.tick(latest_time, desktop.rotation(), sharing, detail_enabled);
                 const auto now = clock.elapsed();
                 if (now >= next_stats) {
                     sink(SessionStats{now, seen, skipped, perception.history().size(), false});
@@ -273,7 +295,8 @@ void observe_monitor(const Monitor& monitor, bool read_text, Milliseconds durati
 }
 
 void observe_scoped(const ScopedTarget& target, bool read_text, const std::function<bool()>& should_stop,
-                    const SessionSink& sink, const VisualPermission& share_frames, const VisualPermission& share_details) {
+                    const SessionSink& sink, const VisualSharing& sharing) {
+    const auto& share_details = sharing.details;
     ScopedCapture::initialize_thread();
     struct Apartment { ~Apartment() { ScopedCapture::uninitialize_thread(); } } apartment;
     const Clock clock;
@@ -322,7 +345,7 @@ void observe_scoped(const ScopedTarget& target, bool read_text, const std::funct
             }
             send_events(perception.expire(now), sink);
         }
-        visual->tick(now, rotation, share_frames, detail_enabled);
+        visual->tick(now, rotation, sharing, detail_enabled);
         if (now >= next_stats) {
             sink(SessionStats{now, seen, 0, perception.history().size(), false});
             next_stats = now + 500;
@@ -338,7 +361,8 @@ void observe_scoped(const ScopedTarget& target, bool read_text, const std::funct
 }
 
 void observe_camera(const CameraDevice& device, bool read_text, const std::function<bool()>& should_stop,
-                    const SessionSink& sink, const VisualPermission& share_frames, const VisualPermission& share_details) {
+                    const SessionSink& sink, const VisualSharing& sharing) {
+    const auto& share_details = sharing.details;
     const Gpu gpu;
     AsyncVideo capture(gpu, device);
     const Clock clock;
@@ -366,7 +390,7 @@ void observe_camera(const CameraDevice& device, bool read_text, const std::funct
             }
             send_events(perception.expire(now), sink);
         }
-        visual.tick(now, rotation, share_frames, detail_enabled);
+        visual.tick(now, rotation, sharing, detail_enabled);
         if (now >= next_stats) {
             sink(SessionStats{now, seen, 0, perception.history().size(), false});
             next_stats = now + 500;
@@ -382,7 +406,9 @@ void observe_camera(const CameraDevice& device, bool read_text, const std::funct
 
 void observe_video(const std::filesystem::path& path, bool read_text,
                    const std::function<bool()>& should_stop, const SessionSink& sink, VideoPlayback speed,
-                   const VisualPermission& share_frames, const VisualPermission& share_details) {
+                   const VisualSharing& sharing) {
+    const auto& share_frames = sharing.frames;
+    const auto& share_details = sharing.details;
     Perception perception;
     auto reader = make_reader(read_text, sink);
     std::optional<Gpu> device;
@@ -394,6 +420,7 @@ void observe_video(const std::filesystem::path& path, bool read_text,
     const Gpu& gpu = *device;
     VisualPipeline visual(gpu, perception, reader.get(), sink);
     VisualSampler sampler(gpu);
+    AreaSampler focus(gpu);
     VideoFile video(gpu, path);
     CameraDetector camera;
     SceneDetector scene;
@@ -434,6 +461,7 @@ void observe_video(const std::filesystem::path& path, bool read_text,
             sink(sampler.sample(visual.texture(), time, DXGI_MODE_ROTATION_IDENTITY));
             next_sample = time + 67;
         }
+        serve_focus(sharing.focus, visual.texture(), focus, time, DXGI_MODE_ROTATION_IDENTITY);
         visual.collect_detail(time, detail_enabled);
         ++frames;
         if (time >= next_stats) {

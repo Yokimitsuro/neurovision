@@ -24,7 +24,7 @@ bool AssistantController::open_feeds(std::uint64_t session_id) {
         return false;
     }
     const auto suffix = L"." + identifier_;
-    frames_.emplace(suffix, true);
+    frames_.emplace(suffix, true, false);  // The observer reads details but never asks for a focus.
     context_.emplace(FeedKind::events, suffix);
     if (!frames_->enable() || !context_->enable()) {
         return false;

@@ -21,9 +21,11 @@ enum class CaptureState { idle, preparing, observing, reconnecting, stopping, fa
 // The worker posts session updates to the queue and always ends with CaptureFinished.
 class CaptureSession {
 public:
-    // `share_images` and `share_details` are read by the worker while it runs.
-    CaptureSession(UpdateQueue& queue, const std::atomic_bool& share_images, const std::atomic_bool& share_details)
-        : queue_(queue), share_images_(share_images), share_details_(share_details) {}
+    // `share_images` and `share_details` are read by the worker while it runs; it answers focus requests
+    // through `focus`, which must outlive the worker.
+    CaptureSession(UpdateQueue& queue, const std::atomic_bool& share_images, const std::atomic_bool& share_details,
+                   FocusPort focus)
+        : queue_(queue), share_images_(share_images), share_details_(share_details), focus_(std::move(focus)) {}
 
     void start(CaptureChoice choice, bool read_text, bool window_excluded);
     void stop();      // Asks the worker to stop; CaptureFinished follows.
@@ -59,6 +61,7 @@ private:
     UpdateQueue& queue_;
     const std::atomic_bool& share_images_;
     const std::atomic_bool& share_details_;
+    FocusPort focus_;
     std::jthread worker_;
     CaptureState state_ = CaptureState::idle;
     HRESULT failure_ = S_OK;

@@ -3,9 +3,12 @@
 import base64
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
+import threading
 import uuid
+import zlib
 
 if not __debug__:
     raise SystemExit("These checks use assert; run them without -O.")
@@ -22,6 +25,7 @@ def server_command(*arguments):
     bootstrap = (
         "import sys; sys.path.insert(0, sys.argv[1]); import neurovision_mcp as server; "
         "suffix='.'+sys.argv[2]; server.MAPPING+=suffix; server.VISUAL_MAPPING+=suffix; "
+        "server.FOCUS_REQUEST_MAPPING+=suffix; server.FOCUS_MAPPING+=suffix; "
         "del sys.argv[1:3]; raise SystemExit(server.main())"
     )
     return [sys.executable, "-B", "-c", bootstrap, str(SERVER.parent), IDENTIFIER, *arguments]
@@ -30,8 +34,100 @@ def server_command(*arguments):
 def exchange(requests):
     payload = "".join(json.dumps({"jsonrpc": "2.0", **request}) + "\n" for request in requests)
     completed = subprocess.run(server_command(), input=payload, capture_output=True,
-                               encoding="utf-8", check=True, timeout=5)
+                               encoding="utf-8", check=True, timeout=10)
     return {item["id"]: item for item in map(json.loads, completed.stdout.splitlines())}
+
+
+def call(request_id, name, arguments=None):
+    return {"id": request_id, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}}
+
+
+def calls(*requests):
+    """Run tool calls on one initialized connection."""
+    return exchange([{"id": 0, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}, *requests])
+
+
+def png_pixel(block, x, y):
+    """Read one RGB pixel of a PNG written by the connector (8-bit RGB, filter 0 on every row)."""
+    data = base64.b64decode(block["data"])
+    width, height = struct.unpack(">II", data[16:24])
+    position, compressed = 8, b""
+    while position < len(data):
+        length, kind = struct.unpack(">I4s", data[position:position + 8])
+        if kind == b"IDAT":
+            compressed += data[position + 8:position + 8 + length]
+        position += 12 + length
+    rows = zlib.decompress(compressed)
+    start = y * (width * 3 + 1) + 1 + x * 3
+    return (width, height), tuple(rows[start:start + 3])
+
+
+def focus_and_wait():
+    """Ask the synthetic publisher for closer looks and wait for what its snapshot already holds."""
+    replies = calls(
+        call(1, "neurovision_focus", {"region": [100, 50, 300, 150]}),
+        call(2, "neurovision_focus", {"max_size": 320}),
+        call(3, "neurovision_focus", {"event_id": 1}),
+        call(4, "neurovision_focus", {"region": [700, 0, 800, 10]}),
+        call(5, "neurovision_focus", {"region": [1, 1, 2, 2], "event_id": 1}),
+        call(6, "neurovision_wait", {"until": "text", "text": "restablecida", "lookback_seconds": 2, "focus": True}),
+        call(7, "neurovision_wait", {"until": "quiet"}),
+        call(8, "neurovision_wait", {"until": "scene", "lookback_seconds": 2}),
+        call(9, "neurovision_wait", {"until": "text", "text": "restablecida", "lookback_seconds": 5,
+                                     "region": [0, 200, 100, 300], "timeout_seconds": 1}),
+        call(10, "neurovision_wait", {"until": "text"}),
+    )
+    native = replies[1]["result"]
+    assert not native["isError"], native
+    assert native["structuredContent"]["region"] == [100, 50, 300, 150]
+    assert native["structuredContent"]["scale"] == 1.0
+    image = native["content"][1]
+    # The publisher paints each pixel with its source column and row, so the corners prove the crop.
+    assert png_pixel(image, 0, 0) == ((200, 100), (100, 50, 128))
+    assert png_pixel(image, 199, 99) == ((200, 100), (299 % 256, 149, 128))
+    whole = replies[2]["result"]["structuredContent"]
+    assert (whole["region"], whole["width"], whole["height"], whole["scale"]) == ([0, 0, 640, 480], 320, 240, .5)
+    around = replies[3]["result"]["structuredContent"]
+    assert around["region"] == [16, 0, 568, 144] and around["width"] == 552, around
+    outside = replies[4]["result"]
+    assert outside["isError"] and "640 x 480" in outside["content"][0]["text"], outside
+    assert replies[5]["error"]["code"] == -32602 and replies[10]["error"]["code"] == -32602
+
+    text = replies[6]["result"]["structuredContent"]
+    assert text["matched"] and text["trigger"]["reading"]["text"] == "CONEXIÓN RESTABLECIDA", text
+    assert text["focus"]["region"] == [16, 0, 568, 144]
+    assert [block["type"] for block in replies[6]["result"]["content"]] == ["text", "text", "image"]
+    quiet = replies[7]["result"]["structuredContent"]
+    assert quiet["matched"] and quiet["trigger"] == {"quiet_since_ms": 1100}, quiet
+    scene = replies[8]["result"]["structuredContent"]
+    assert scene["matched"] and scene["trigger"]["scene_mark"]["kind"] == "near_dark", scene
+    elsewhere = replies[9]["result"]["structuredContent"]
+    assert not elsewhere["matched"] and elsewhere["reason"] == "timeout" and elsewhere["waited_ms"] >= 1000, elsewhere
+    assert (text["method"], quiet["method"], elsewhere["method"]) == ("events", "events", "events")
+
+
+def watch_pixels(publisher):
+    """With a region, change and quiet compare the region's own pixels through focus requests."""
+    region = [100, 50, 300, 150]
+    flip = threading.Timer(.6, lambda: (publisher.stdin.write("flip\n"), publisher.stdin.flush()))
+    flip.start()
+    try:
+        replies = calls(
+            call(1, "neurovision_wait", {"until": "change", "region": region, "timeout_seconds": 5}),
+            call(2, "neurovision_wait", {"until": "quiet", "region": region, "quiet_ms": 300}),
+            call(3, "neurovision_wait", {"until": "change", "region": region, "timeout_seconds": 1}),
+        )
+    finally:
+        flip.join()
+    change = replies[1]["result"]["structuredContent"]
+    assert change["matched"] and change["method"] == "pixels" and change["waited_ms"] >= 500, change
+    # The whole 200 x 100 region turned bluer, measured on a reduced view and scaled back to source pixels.
+    assert change["trigger"]["visual_change"]["changed_pixels"] == 200 * 100, change
+    quiet = replies[2]["result"]["structuredContent"]
+    assert quiet["matched"] and quiet["method"] == "pixels" and 300 <= quiet["waited_ms"] < 2000, quiet
+    assert quiet["trigger"] == {"quiet_since_ms": None}
+    still = replies[3]["result"]["structuredContent"]
+    assert not still["matched"] and still["reason"] == "timeout" and still["method"] == "pixels", still
 
 
 def survives_malformed_input():
@@ -60,7 +156,7 @@ def status():
     ])
     assert responses[1]["result"]["protocolVersion"] == "2025-11-25"
     assert [tool["name"] for tool in responses[2]["result"]["tools"]] == [
-        "neurovision_status", "neurovision_recent", "neurovision_look",
+        "neurovision_status", "neurovision_recent", "neurovision_look", "neurovision_focus", "neurovision_wait",
     ]
     assert all(tool["annotations"]["readOnlyHint"] for tool in responses[2]["result"]["tools"])
     return responses[3]["result"]["structuredContent"]
@@ -74,14 +170,27 @@ def layout_matches():
         neurovision_mcp.VISUAL_MAPPING, neurovision_mcp.VISUAL_MAPPING_SIZE)
     assert (layout["detail"]["name"], layout["detail"]["size"]) == (
         neurovision_mcp.DETAIL_RING_MAPPING, neurovision_mcp.DETAIL_RING_SIZE)
+    assert (layout["focus_request"]["name"], layout["focus_request"]["size"]) == (
+        neurovision_mcp.FOCUS_REQUEST_MAPPING, neurovision_mcp.FOCUS_REQUEST_SIZE)
+    assert (layout["focus"]["name"], layout["focus"]["size"]) == (neurovision_mcp.FOCUS_MAPPING, neurovision_mcp.FOCUS_SIZE)
     assert (layout["frames"], layout["details"], layout["width"], layout["height"]) == (
         neurovision_mcp.MAX_FRAMES, neurovision_mcp.MAX_DETAILS, neurovision_mcp.MAX_WIDTH, neurovision_mcp.MAX_HEIGHT)
+    assert (layout["focus_edge"], layout["focus_pixels"]) == (neurovision_mcp.FOCUS_MAX_EDGE, neurovision_mcp.FOCUS_MAX_PIXELS)
+    assert neurovision_mcp.FOCUS_HEADER.size + neurovision_mcp.FOCUS_MAX_PIXELS * 3 <= (
+        neurovision_mcp.FOCUS_SIZE - neurovision_mcp.HEADER.size), "The largest focus must fit its feed"
+
+
+def closed_feeds_explain_themselves():
+    replies = calls(call(1, "neurovision_focus"), call(2, "neurovision_wait"))
+    assert replies[1]["result"]["isError"] and "Share live image" in replies[1]["result"]["content"][0]["text"]
+    assert replies[2]["result"]["isError"] and "Share events" in replies[2]["result"]["content"][0]["text"]
 
 
 def main():
     layout_matches()
     survives_malformed_input()
     assert not status()["available"], "The private test feed must start closed"
+    closed_feeds_explain_themselves()
     process = subprocess.Popen([sys.argv[1], "--feed", IDENTIFIER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, encoding="utf-8")
     try:
@@ -135,12 +244,14 @@ def main():
         assert detail[0][1] == bytes([255, 0, 0, 0, 255, 0]) and detail[1][1] == bytes([0, 255, 0, 0, 0, 255])
         standalone = subprocess.check_output(server_command("--json"), encoding="utf-8", timeout=5)
         assert json.loads(standalone)["session_id"] == current["session_id"]
+        focus_and_wait()
+        watch_pixels(process)
     finally:
         _, errors = process.communicate(input="\n", timeout=5)
         assert process.returncode == 0, errors
     assert not status()["available"], "The feed must be unavailable when the publisher closes"
     assert read_details("." + IDENTIFIER) is None
-    print("MCP and JSON received and released the local NeuroVision feed.")
+    print("MCP and JSON received and released the local NeuroVision feed, closer looks and waits.")
 
 
 if __name__ == "__main__":

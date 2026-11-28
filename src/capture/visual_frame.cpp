@@ -3,6 +3,7 @@
 #include <d3dcompiler.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 namespace neurovision {
@@ -13,6 +14,11 @@ Texture2D<float4> source : register(t0);
 SamplerState linearClamp : register(s0);
 RWTexture2D<float4> outputFrame : register(u0);
 
+cbuffer Area : register(b0) {
+    float2 origin;  // Top-left corner of the sampled area, in source pixels.
+    float2 extent;  // Its width and height, in source pixels.
+};
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     uint2 size;
@@ -20,15 +26,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= size)) {
         return;
     }
-    uint2 sourceSize;
+    float2 sourceSize;
     source.GetDimensions(sourceSize.x, sourceSize.y);
     // Each bilinear tap averages two source pixels per axis, so taps two pixels apart cover the whole area
     // that this output pixel represents. A few taps near its center would alias thin text and lines.
-    const uint2 taps = clamp((sourceSize + size * 2 - 1) / (size * 2), 1, 16);
+    const uint2 taps = clamp((uint2(extent) + size * 2 - 1) / (size * 2), 1, 16);
     float3 rgb = 0;
     for (uint y = 0; y < taps.y; ++y) {
         for (uint x = 0; x < taps.x; ++x) {
-            rgb += source.SampleLevel(linearClamp, (id.xy + (float2(x, y) + 0.5) / taps) / size, 0).rgb;
+            const float2 position = origin + (id.xy + (float2(x, y) + 0.5) / taps) / size * extent;
+            rgb += source.SampleLevel(linearClamp, position / sourceSize, 0).rgb;
         }
     }
     outputFrame[id.xy] = float4(rgb / (taps.x * taps.y), 1.0);
@@ -156,7 +163,7 @@ VisualFrame DetailSampler::crop(ID3D11Texture2D* texture, const Rect& region, Mi
     return image;
 }
 
-void VisualSampler::initialize() {
+void AreaSampler::initialize() {
     ComPtr<ID3DBlob> bytecode, errors;
     const auto compiled = D3DCompile(resize_shader, sizeof(resize_shader) - 1, "visual_sample.hlsl", nullptr,
                                      nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &bytecode, &errors);
@@ -173,13 +180,11 @@ void VisualSampler::initialize() {
     description.ComparisonFunc = D3D11_COMPARISON_NEVER;
     description.MaxLOD = D3D11_FLOAT32_MAX;
     check(gpu_.device->CreateSamplerState(&description, &sampler_), "Create visual sampling filter");
+    const D3D11_BUFFER_DESC area{4 * sizeof(float), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    check(gpu_.device->CreateBuffer(&area, nullptr, &area_), "Create visual sampling area");
 }
 
-void VisualSampler::resize(int source_width, int source_height) {
-    const double scale = std::min({1.0, static_cast<double>(visual_frame_max_width) / source_width,
-                                   static_cast<double>(visual_frame_max_height) / source_height});
-    const auto width = std::max(1, static_cast<int>(source_width * scale + .5));
-    const auto height = std::max(1, static_cast<int>(source_height * scale + .5));
+void AreaSampler::resize(int width, int height) {
     if (width == width_ && height == height_) {
         return;
     }
@@ -207,18 +212,32 @@ VisualFrame VisualSampler::sample(const TextureDelta& source, Milliseconds time,
 
 VisualFrame VisualSampler::sample(ID3D11ShaderResourceView* source, int width, int height, Milliseconds time,
                                   DXGI_MODE_ROTATION rotation) {
+    const double scale = std::min({1.0, static_cast<double>(visual_frame_max_width) / width,
+                                   static_cast<double>(visual_frame_max_height) / height});
+    const auto reduced_width = std::max(1, static_cast<int>(width * scale + .5));
+    const auto reduced_height = std::max(1, static_cast<int>(height * scale + .5));
+    return area_.sample(source, Rect{0, 0, width, height}, reduced_width, reduced_height, time, rotation);
+}
+
+VisualFrame AreaSampler::sample(ID3D11ShaderResourceView* source, const Rect& area, int width, int height,
+                                Milliseconds time, DXGI_MODE_ROTATION rotation) {
     if (!shader_) {
         initialize();
     }
     resize(width, height);
     auto& context = gpu_.context;
+    const float bounds[]{static_cast<float>(area.left), static_cast<float>(area.top),
+                         static_cast<float>(area.right - area.left), static_cast<float>(area.bottom - area.top)};
+    context->UpdateSubresource(area_.Get(), 0, nullptr, bounds, 0, 0);
     auto* view = source;
     auto* output = output_view_.Get();
     auto* sampler = sampler_.Get();
+    auto* constants = area_.Get();
     context->CSSetShader(shader_.Get(), nullptr, 0);
     context->CSSetShaderResources(0, 1, &view);
     context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
     context->CSSetSamplers(0, 1, &sampler);
+    context->CSSetConstantBuffers(0, 1, &constants);
     context->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
     view = nullptr;
     output = nullptr;
@@ -241,6 +260,22 @@ VisualFrame VisualSampler::sample(ID3D11ShaderResourceView* source, int width, i
     }
     context->Unmap(staging_.Get(), 0);
     return frame;
+}
+
+std::optional<FocusArea> focus_area(const Rect& requested, int max_edge, int source_width, int source_height) {
+    const bool whole = requested.right <= requested.left || requested.bottom <= requested.top;
+    const Rect region = whole ? Rect{0, 0, source_width, source_height} :
+        Rect{std::max(0, requested.left), std::max(0, requested.top),
+             std::min(source_width, requested.right), std::min(source_height, requested.bottom)};
+    const int width = region.right - region.left;
+    const int height = region.bottom - region.top;
+    if (width <= 0 || height <= 0) return std::nullopt;
+    const double edge = std::clamp(max_edge, 1, focus_max_edge);
+    const double scale = std::min({1.0, edge / std::max(width, height),
+                                   std::sqrt(static_cast<double>(focus_max_pixels) / (static_cast<double>(width) * height))});
+    // Rounding down keeps the image within both limits; the tiny allowance absorbs floating-point error.
+    const auto fit = [scale](int length) { return std::max(1, static_cast<int>(length * scale + 1e-9)); };
+    return FocusArea{region, fit(width), fit(height)};
 }
 
 CameraImage camera_image(const VisualFrame& frame) {

@@ -1,6 +1,8 @@
 #include "desktop/model/session_record.hpp"
 #include "desktop/model/timeline_rows.hpp"
 
+#include <algorithm>
+
 namespace neurovision::desktop {
 
 bool SessionRecord::apply(const SessionUpdate& update) {
@@ -65,6 +67,9 @@ std::vector<Event> SessionRecord::recent_activity() const {
             events.push_back(row.event);
         }
     }
+    // Readers keep the end of this list, so a long activity that is still changing must not lose its place
+    // to many short ones that started after it.
+    std::ranges::stable_sort(events, {}, [](const Event& event) { return event.activity.last_seen; });
     return events;
 }
 

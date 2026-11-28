@@ -163,6 +163,11 @@ void open_visual_feed(VisualFeed& feed, bool share) {
     }
 }
 
+// Reduced frames and focus answers go to MCP clients only with --share-visual; a closed feed takes no requests.
+VisualSharing visual_sharing(VisualFeed& feed, bool share) {
+    return {[share] { return share; }, {}, feed.focus().port()};
+}
+
 void watch(std::size_t monitor_index, Milliseconds duration, bool use_reader, bool share) {
     const auto available = monitors();
     if (monitor_index >= available.size()) {
@@ -185,7 +190,7 @@ void watch(std::size_t monitor_index, Milliseconds duration, bool use_reader, bo
             }
             print_update(update, monitor_index);
         }
-    }, [share] { return share; });
+    }, visual_sharing(feed, share));
 }
 
 struct LiveOptions {
@@ -224,7 +229,7 @@ void watch_live(const LiveOptions& options, Observe&& observe) {
             }
             print_update(update, 0);
         }
-    }, [share = options.share] { return share; });
+    }, visual_sharing(feed, options.share));
 }
 
 int list_windows() {
@@ -279,7 +284,7 @@ void watch_video(bool use_reader, VideoPlayback speed, bool share) {
         } else {
             print_update(update, 0);
         }
-    }, speed, [share] { return share; });
+    }, speed, visual_sharing(feed, share));
 }
 
 unsigned number(std::string_view value) {

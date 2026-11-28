@@ -83,7 +83,7 @@ In a client that accepts `mcpServers` and local servers, such as Claude Desktop 
 }
 ```
 
-The client can call `neurovision_status` or `neurovision_recent` with a range of 1 to 120 seconds and a result limit. You can ask it, for example, "Check NeuroVision and tell me when the video jumped and came back." Markers appear in `camera_marks` with `time_ms`, `return_time_ms`, `x_per_mille`, `y_per_mille` and `match_improvement_percent`. Web chats need a connector that can reach the local process. Your own integration can read the same JSON output and offer it as a tool to the model it uses.
+The client can call `neurovision_status` or `neurovision_recent` with a range of 1 to 120 seconds and a result limit; `neurovision_look`, `neurovision_focus` and `neurovision_wait` are described in the next sections. You can ask it, for example, "Check NeuroVision and tell me when the video jumped and came back." Markers appear in `camera_marks` with `time_ms`, `return_time_ms`, `x_per_mille`, `y_per_mille` and `match_improvement_percent`. Web chats need a connector that can reach the local process. Your own integration can read the same JSON output and offer it as a tool to the model it uses.
 
 ```powershell
 python E:\neurovision\cli\neurovision_mcp.py --json
@@ -104,9 +104,39 @@ python E:\neurovision\cli\neurovision_mcp.py --stream
 python E:\neurovision\cli\neurovision_mcp.py --video-pipe
 ```
 
-For capture without the window, run `E:\neurovision\cli\neurovision.exe --monitor 0 --share-visual`; the stream closes when the process stops. In the window, the last frames of a stopped session stay available until you turn image sharing off or start another session. Turning it off deletes its local buffer.
+For capture without the window, run `E:\neurovision\cli\neurovision.exe --monitor 0 --share-visual`; the stream closes when the process stops, and the console also answers `neurovision_focus`. In the window, the last frames of a stopped session stay available until you turn image sharing off or start another session. Turning it off deletes its local buffer.
 
-The MCP connector provides visual evidence when the client calls a tool. To receive alerts without opening a chat, turn on the observer described in the next section. How well objects and scenes are described depends on the vision model you connect. The stream carries the image of the source you chose; Windows may leave out the hardware pointer and protected video.
+The MCP connector provides visual evidence when the client calls a tool. To receive alerts without opening a chat, turn on the observer described in [Automatic alerts](#automatic-alerts-from-the-ai-of-your-choice). How well objects and scenes are described depends on the vision model you connect. The stream carries the image of the source you chose; Windows may leave out the hardware pointer and protected video.
+
+## Looking closer and waiting for changes
+
+`neurovision_look` shows the whole source reduced to 384 × 216 pixels: enough to follow motion, not to read small text. `neurovision_focus` gives the client a closer look at any part of the source, at full resolution when it fits, like moving your eyes to it.
+
+- Pass `region` as `[left, top, right, bottom]` in source pixels, the same coordinates `neurovision_recent` uses.
+- Or pass the `event_id` of a change to see that change with 48 pixels of context around it.
+- Without either, it returns the whole source.
+
+Areas whose longest side exceeds `max_size` (1280 by default, up to 1920) are reduced, so zoom into a smaller region to read details. The reply gives the region, the image size and its `scale` against the source. It needs **Share live image via MCP** and a running session; NeuroVision answers from the newest image it has, so a paused window or a finished video cannot be focused.
+
+`neurovision_wait` lets the client keep watching instead of asking for images over and over. It returns as soon as its condition is met:
+
+| `until` | Returns when |
+| --- | --- |
+| `change` | A new visual change starts. Changes smaller than `min_area` source pixels, such as a blinking caret, are ignored. |
+| `text` | Local reading recognizes `text`, ignoring case. Needs **Read text locally**. |
+| `quiet` | The area has had no visual change for `quiet_ms` (1500 ms by default), for example once a page finishes loading. |
+| `scene` | A new scene marker appears. |
+
+- `region` limits the wait to an area.
+- `timeout_seconds` bounds it: 1 to 55 seconds, 20 by default. Some clients stop tool calls after 60 seconds.
+- `lookback_seconds` also accepts events from up to 30 seconds before the call.
+- With `focus` set to `true`, the reply includes a full-resolution image of what triggered it.
+
+With a `region` and **Share live image via MCP** on, `change` and `quiet` watch the region's own pixels: the connector compares reduced views of it about ten times a second, like keeping your eyes on that spot. This stays precise on a busy screen, where the change detector can merge distant changes into one large rectangle. `min_area` defaults to 1% of the region, up to 2048 pixels. Without a region, or without image sharing, the wait follows the shared change events, readings and markers; it then needs **Share events via MCP**, which only the window offers, and `min_area` defaults to 2048 pixels.
+
+The reply says how it watched (`pixels` or `events`), whether it matched and why it stopped: `matched`, `timeout`, `observation_stopped`, `new_session` or `sharing_stopped`.
+
+Local reading has a budget of eight crops per second and reads areas up to 896 × 448 pixels, so on a busy screen a `text` wait can miss words that a person would see. To wait for words in a busy area, wait for a `change` in that region with `focus` and let the client read the image. You can ask, for example, "Use NeuroVision to wait until the build window at the bottom left changes, then show me what it says."
 
 ## Automatic alerts from the AI of your choice
 

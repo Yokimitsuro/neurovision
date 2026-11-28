@@ -8,13 +8,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <thread>
 
 namespace {
 
@@ -88,7 +91,44 @@ void self_test_feed(std::string_view identifier = {}) {
                                SessionStats{5000, 16, 0, 1, false}, ReaderStatus{true, L"Test"}, events,
                                memory.review(5000, 5000)));
     std::cout << "Synthetic feed ready\n" << std::flush;
-    std::cin.get();
+
+    // Until an empty line, answer focus requests for a 640 × 480 source with a gradient whose red and green
+    // values are the source column and row, so the client can check which pixels it received. Each "flip"
+    // line switches the blue channel, which lets the client watch a region change.
+    std::atomic_bool done{false};
+    std::atomic_bool flipped{false};
+    std::thread input([&] {
+        std::string line;
+        while (std::getline(std::cin, line) && !line.empty()) {
+            if (line == "flip") flipped = !flipped;
+        }
+        done = true;
+    });
+    constexpr int source_width = 640, source_height = 480;
+    while (!done) {
+        if (const auto request = visual.focus().next()) {
+            const auto area = focus_area(request->region, request->max_edge, source_width, source_height);
+            VisualFrame image{5000, 0, 0, DXGI_MODE_ROTATION_IDENTITY, {}};
+            Rect covered{0, 0, source_width, source_height};
+            if (area) {
+                covered = area->region;
+                image.width = area->width;
+                image.height = area->height;
+                image.rgb.resize(static_cast<std::size_t>(area->width) * area->height * 3);
+                for (int y = 0; y < area->height; ++y) {
+                    for (int x = 0; x < area->width; ++x) {
+                        auto* pixel = image.rgb.data() + (static_cast<std::size_t>(y) * area->width + x) * 3;
+                        pixel[0] = static_cast<std::uint8_t>(covered.left + x * (covered.right - covered.left) / area->width);
+                        pixel[1] = static_cast<std::uint8_t>(covered.top + y * (covered.bottom - covered.top) / area->height);
+                        pixel[2] = flipped ? 255 : 128;
+                    }
+                }
+            }
+            visual.focus().answer(*request, covered, image);
+        }
+        Sleep(5);
+    }
+    input.join();
 }
 
 RegionPixels rendered_text(std::uint64_t id, const wchar_t* text, int font_size = 48, int width = 480, int height = 96) {
@@ -376,6 +416,36 @@ void self_test() {
     expect(reduced.width == 384 && reduced.height == 216 &&
                std::ranges::all_of(reduced.rgb, [](std::uint8_t value) { return value >= 15 && value <= 40; }),
            "Reducing a large source must average every pixel it covers");
+
+    // A focus at its native size copies the pixels exactly; a larger one is reduced within the focus limits.
+    AreaSampler focus(gpu);
+    const auto native = focus_area(Rect{100, 0, 140, 8}, focus_max_edge, 3840, 2160);
+    expect(native && native->width == 40 && native->height == 8, "A small focus must keep its native size");
+    const auto close_up = focus.sample(wide_source.latest_view(), native->region, native->width, native->height, 3100,
+                                       DXGI_MODE_ROTATION_IDENTITY);
+    bool exact = true;
+    for (int y = 0; y < native->height; ++y) {
+        for (int x = 0; x < native->width; ++x) {
+            exact &= close_up.rgb[(y * native->width + x) * 3] == ((100 + x) % 10 == 0 ? 255 : 0);
+        }
+    }
+    expect(exact, "A native focus must copy every source pixel exactly");
+    const auto whole = focus_area(Rect{}, focus_max_edge, 3840, 2160);
+    expect(whole && whole->region == Rect{0, 0, 3840, 2160} && whole->width == 1920 && whole->height == 1080,
+           "An empty focus must cover the whole source within the focus limits");
+    const auto overview = focus.sample(wide_source.latest_view(), whole->region, whole->width, whole->height, 3200,
+                                       DXGI_MODE_ROTATION_IDENTITY);
+    expect(overview.rgb[0] >= 120 && overview.rgb[0] <= 135 && overview.rgb[3] < 5,
+           "Halving a source must average both pixels under each output pixel");
+    const auto edge = focus_area(Rect{3800, 2100, 4000, 2300}, focus_max_edge, 3840, 2160);
+    expect(edge && edge->region == Rect{3800, 2100, 3840, 2160} && edge->width == 40 && edge->height == 60,
+           "A focus crossing the border must be clamped to the source");
+    expect(!focus_area(Rect{4000, 0, 4100, 10}, focus_max_edge, 3840, 2160), "A focus outside the source has no area");
+    const auto square = focus_area(Rect{0, 0, 2000, 2000}, focus_max_edge, 3840, 2160);
+    expect(square && square->width == square->height && square->width * square->height <= focus_max_pixels &&
+               square->width > 1400, "A large square focus must respect the pixel limit");
+    const auto capped = focus_area(Rect{0, 0, 1000, 500}, 256, 3840, 2160);
+    expect(capped && capped->width == 256 && capped->height == 128, "A focus must respect the requested longest edge");
     std::cout << "GPU self-test passed: brief flash, fast and slow motion, quiet scene, event memory and native detail.\n";
 }
 
@@ -392,8 +462,13 @@ void print_layout() {
     mapping("visual", FeedKind::visual);
     std::cout << ',';
     mapping("detail", FeedKind::detail);
+    std::cout << ',';
+    mapping("focus_request", FeedKind::focus_request);
+    std::cout << ',';
+    mapping("focus", FeedKind::focus);
     std::cout << ",\"frames\":" << shared_frame_limit << ",\"details\":" << shared_detail_limit
-              << ",\"width\":" << visual_frame_max_width << ",\"height\":" << visual_frame_max_height << "}\n";
+              << ",\"width\":" << visual_frame_max_width << ",\"height\":" << visual_frame_max_height
+              << ",\"focus_edge\":" << focus_max_edge << ",\"focus_pixels\":" << focus_max_pixels << "}\n";
 }
 
 }  // namespace

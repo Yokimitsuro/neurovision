@@ -4,10 +4,11 @@
 #include "vision/temporal.hpp"
 
 #include <functional>
+#include <mutex>
 
 namespace neurovision {
 
-enum class FeedKind { events, visual, detail };
+enum class FeedKind { events, visual, detail, focus_request, focus };
 
 // Shared-memory layout that src/integrations/neurovision_mcp.py reads. tests/test_mcp.py compares the
 // Python constants with these values through `neurovision_selftest --layout`.
@@ -20,6 +21,8 @@ constexpr FeedMapping feed_mapping(FeedKind kind) {
     switch (kind) {
     case FeedKind::visual: return {L"Local\\NeuroVisionVisualV1", 4 * 1024 * 1024};
     case FeedKind::detail: return {L"Local\\NeuroVisionDetailV2", 2 * 1024 * 1024};
+    case FeedKind::focus_request: return {L"Local\\NeuroVisionFocusRequestV1", 4 * 1024};
+    case FeedKind::focus: return {L"Local\\NeuroVisionFocusV1", 8 * 1024 * 1024};
     case FeedKind::events: break;
     }
     return {L"Local\\NeuroVisionFeedV1", 512 * 1024};
@@ -42,6 +45,8 @@ public:
     void publish(std::string_view payload);
     // Lets `write` fill exactly `size` bytes of the shared view while it is locked, avoiding a staging copy.
     void publish(std::size_t size, const std::function<void(char*)>& write);
+    // Copies what another process wrote, if the feed holds a complete payload and is not busy.
+    std::optional<std::string> read() const;
 
 private:
     FeedKind kind_;
@@ -51,10 +56,32 @@ private:
     void* view_ = nullptr;
 };
 
+// Full-resolution looks for MCP clients: a client writes a request into one feed and the capture thread
+// answers in the other. The window thread opens and closes both while the capture thread uses them.
+class FocusChannel {
+public:
+    explicit FocusChannel(std::wstring suffix = {})
+        : requests_(FeedKind::focus_request, suffix), images_(FeedKind::focus, std::move(suffix)) {}
+    bool enable();
+    void disable();
+    bool enabled() const;
+    std::optional<FocusRequest> next();  // A request newer than the last one taken.
+    void answer(const FocusRequest& request, const Rect& region, const VisualFrame& image);
+    FocusPort port();  // Valid while this channel lives.
+
+private:
+    mutable std::mutex lock_;
+    LocalFeed requests_;
+    LocalFeed images_;
+    std::uint64_t last_request_ = 0;
+};
+
 class VisualFeed {
 public:
-    explicit VisualFeed(std::wstring suffix = {}, bool details = false)
-        : feed_(FeedKind::visual, suffix), detail_(FeedKind::detail, std::move(suffix)), details_(details) {}
+    // `details` adds the observer's before-and-after crops; `focus` adds full-resolution looks for MCP clients.
+    explicit VisualFeed(std::wstring suffix = {}, bool details = false, bool focus = true)
+        : feed_(FeedKind::visual, suffix), detail_(FeedKind::detail, suffix), focus_(std::move(suffix)),
+          details_(details), focus_wanted_(focus) {}
     bool enable();
     void disable();
     bool enabled() const { return feed_.enabled(); }
@@ -63,6 +90,7 @@ public:
     void clear();
     void push(VisualFrame frame);
     void push_detail(const VisualDetail& detail);
+    FocusChannel& focus() { return focus_; }
 
 private:
     void publish();
@@ -72,7 +100,9 @@ private:
     struct StoredDetail { std::uint64_t sequence; VisualDetail detail; };
     LocalFeed feed_;
     LocalFeed detail_;
+    FocusChannel focus_;
     bool details_;
+    bool focus_wanted_;
     std::deque<StoredFrame> frames_;
     std::deque<StoredDetail> detail_frames_;
     std::uint64_t session_id_ = 0;

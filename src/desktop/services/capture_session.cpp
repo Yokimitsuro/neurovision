@@ -32,17 +32,20 @@ void CaptureSession::observe(std::stop_token stop, const CaptureChoice& choice, 
     try {
         const auto should_stop = [&] { return stop.stop_requested(); };
         const auto sink = [&](SessionUpdate update) { queue_.post(std::move(update)); };
-        const auto share = [this] { return share_images_.load() || share_details_.load(); };
-        const auto details = [this] { return share_details_.load(); };
+        const VisualSharing sharing{
+            [this] { return share_images_.load() || share_details_.load(); },
+            [this] { return share_details_.load(); },
+            focus_,
+        };
         if (const auto* file = std::get_if<std::filesystem::path>(&choice)) {
-            observe_video(*file, read_text, should_stop, sink, VideoPlayback::real_time, share, details);
+            observe_video(*file, read_text, should_stop, sink, VideoPlayback::real_time, sharing);
         } else if (const auto* target = std::get_if<ScopedTarget>(&choice)) {
-            observe_scoped(*target, read_text, should_stop, sink, share, details);
+            observe_scoped(*target, read_text, should_stop, sink, sharing);
         } else if (const auto* camera = std::get_if<CameraDevice>(&choice)) {
-            observe_camera(*camera, read_text, should_stop, sink, share, details);
+            observe_camera(*camera, read_text, should_stop, sink, sharing);
         } else {
             observe_monitor(std::get<Monitor>(choice), read_text, std::numeric_limits<Milliseconds>::max(),
-                            should_stop, sink, share, details);
+                            should_stop, sink, sharing);
         }
     } catch (const GraphicsError& error) {
         queue_.post(CaptureFailed{error.code()});

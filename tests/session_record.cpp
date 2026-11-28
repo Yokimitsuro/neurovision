@@ -51,6 +51,11 @@ int main() {
                 "Statistics move the session time without changing the timeline");
     const auto recent = record.recent_activity();
     ok &= check(recent.size() == 1 && recent[0].activity.id == 1, "Only activities, not markers, are shared as activity");
+    record.apply(activity(2, Phase::started, 5100));
+    record.apply(activity(1, Phase::updated, 5200));
+    const auto ordered = record.recent_activity();
+    ok &= check(ordered.size() == 2 && ordered[0].activity.id == 2 && ordered[1].activity.id == 1,
+                "Shared activity must end with the most recently seen change, even one that started first");
 
     record.clear();
     ok &= check(record.rows().empty() && record.time() == 0 && record.review(1000).evidence.empty(),
