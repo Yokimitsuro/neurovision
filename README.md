@@ -1,76 +1,76 @@
 # NeuroVision
 
-Aplicación de Windows para observar monitores, ventanas, zonas, cámaras y archivos de vídeo, seguir cambios visuales y recordar el texto que aparece brevemente.
+A Windows app that watches monitors, windows, screen areas, cameras and video files, follows visual changes and remembers text that appears only briefly.
 
-## Usar NeuroVision
+## Using NeuroVision
 
-En una instalación junto a versiones anteriores, abre **NeuroVision Directo.exe** para acceder a las cámaras y al panel de conexiones.
+In an installation next to earlier versions, open **NeuroVision Directo.exe** to reach the cameras and the connections panel.
 
-Abre **NeuroVision.exe**, elige un monitor y pulsa **Iniciar observación**. Deja marcada **Leer texto localmente** para que NeuroVision intente reconocer el texto de las zonas que cambian. En **Cronología**, **Solo texto** filtra las lecturas y **Solo marcas** muestra cambios bruscos, intervalos oscuros o casi inmóviles y posibles desplazamientos globales. Selecciona una fila para ver su evidencia y su tiempo.
+Open **NeuroVision.exe**, choose a monitor and select **Start watching**. Keep **Read text locally** checked so NeuroVision tries to recognize text in the areas that change. In **Timeline**, **Text only** shows the readings and **Markers only** shows abrupt changes, dark or nearly still intervals and possible global shifts. Select a row to see its evidence and timing.
 
-En el primer inicio, la interfaz usa el idioma de Windows si está disponible en español, inglés o francés. En otros idiomas, muestra la interfaz en inglés. El selector **Idioma** permite elegir una traducción manual o volver a **Idioma del sistema**. La elección manual se guarda en `NeuroVision.ini`, junto al ejecutable cuando la carpeta permite escritura y, si no, en `%LOCALAPPDATA%\NeuroVision`. El idioma de reconocimiento de texto sigue la configuración de Windows.
+On first start, the interface uses the Windows language when it is Spanish, English or French; other languages show the interface in English. The **Language** selector picks a translation or returns to **System language**. A manual choice is saved in `NeuroVision.ini`, next to the executable when that folder is writable and in `%LOCALAPPDATA%\NeuroVision` otherwise. Text recognition follows the Windows language settings.
 
-## Observar solo una ventana o una zona
+## Watching a single window or screen area
 
-- **Ventana…** → **Elegir ventana…**. Selecciona una ventana de la lista para iniciar la observación. La captura sigue esa ventana al moverla o redimensionarla, aunque otra quede encima. Si la minimizas, se pausa y se reanuda al restaurarla. En Windows 11, NeuroVision pide capturar sin el borde amarillo; en Windows 10 el borde se mantiene. Una ventana de diálogo independiente puede requerir su propia selección o una zona que la incluya.
-- **Zona de pantalla…** → **Marcar zona…**. Arrastra un rectángulo dentro de un monitor y suelta para empezar. **Esc** cancela. La zona queda fija en el monitor y muestra lo que aparezca dentro. Si cambia la disposición de ese monitor, selecciona la zona de nuevo.
+- **Window…** → **Choose window…**. Pick a window from the list to start watching it. Capture follows the window when it moves or resizes, even behind other windows. Minimizing it pauses the session, which resumes when the window is restored. On Windows 11, NeuroVision asks to capture without the yellow border; Windows 10 keeps the border. A separate dialog window may need its own selection or an area that contains it.
+- **Screen area…** → **Select area…**. Drag a rectangle inside one monitor and release to start. **Esc** cancels. The area stays fixed on that monitor and shows whatever appears inside it. If the monitor layout changes, select the area again.
 
-Puedes elegir el proveedor en **Avisos IA** y activar **Avisos automáticos** para cualquiera de las fuentes. La lectura local, los detalles visuales y MCP utilizan la imagen de la fuente seleccionada. El recorte de zona se aplica en la GPU antes del análisis. La captura selectiva requiere Windows 10 1903 o posterior y la disponibilidad de Windows Graphics Capture. [Captura de ventanas de Windows](https://learn.microsoft.com/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow)
+You can choose a provider in **AI alerts** and enable automatic alerts for any source. Local reading, visual details and MCP use the image of the selected source. Area cropping happens on the GPU before analysis. Window and area capture require Windows 10 1903 or later and Windows Graphics Capture. [Windows window capture](https://learn.microsoft.com/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow)
 
-## Observar una cámara en directo
+## Watching a live camera
 
-En **Fuente de vídeo**, elige **Cámara…** y **Elegir cámara…**. Selecciona una cámara integrada, USB o virtual que Windows muestre en la lista. La observación empieza al confirmarla. Puedes usar los mismos avisos automáticos, cronología y lectura local que con otras fuentes. Si la cámara no aparece, comprueba que Windows la detecte y permita el acceso a las aplicaciones de escritorio. [Captura de vídeo con Media Foundation](https://learn.microsoft.com/en-us/windows/win32/medfound/audio-video-capture-in-media-foundation)
+In **Video source**, choose **Camera…** and **Choose camera…**. Pick a built-in, USB or virtual camera from the list Windows provides; watching starts when you confirm. Automatic alerts, the timeline and local reading work as with other sources. If a camera is missing, check that Windows detects it and allows desktop apps to use it. [Video capture with Media Foundation](https://learn.microsoft.com/en-us/windows/win32/medfound/audio-video-capture-in-media-foundation)
 
-## Analizar un vídeo y revisar marcas de cámara
+## Analyzing a video and reviewing camera markers
 
-En **Fuente de vídeo**, elige **Archivo de vídeo…** y pulsa **Abrir vídeo…**. NeuroVision decodifica el archivo localmente y analiza los fotogramas siguiendo sus tiempos de presentación. Si la GPU lo admite, la decodificación se hace en ella y el análisis con `--fast` es mucho más rápido; si no, Media Foundation decodifica en la CPU. Prueba primero con un **MP4 con H.264**. Los demás formatos dependen de los códecs de Media Foundation disponibles en Windows. Esta entrada analiza imagen y puede leer texto si activas la opción correspondiente.
+In **Video source**, choose **Video file…** and select **Open video…**. NeuroVision decodes the file locally and analyzes frames at their presentation times. When the GPU supports it, decoding runs on the GPU and analysis with `--fast` is much faster; otherwise Media Foundation decodes on the CPU. Start with an **H.264 MP4**; other formats depend on the Media Foundation codecs installed in Windows. This source analyzes the image and can read text when that option is on.
 
-También puedes abrir un archivo directamente con `NeuroVision.exe --video "C:\Videos\partida.mp4"`.
+You can also open a file directly with `NeuroVision.exe --video "C:\Videos\match.mp4"`.
 
-En **Cronología**, el filtro **Solo marcas** deja visibles las marcas de cámara y de escena. Un **Posible salto de cámara** indica que varias zonas del encuadre mostraron un desplazamiento brusco coherente tras varios fotogramas estables. **Salto y retorno** indica que la imagen volvió cerca del encuadre anterior en los siguientes 300 ms. El detalle muestra el instante, el desplazamiento aparente en los ejes X e Y y la mejora de coincidencia obtenida al alinear las imágenes. También puedes consultar las marcas en **Memoria** y mediante el conector local.
+In **Timeline**, the **Markers only** filter shows camera and scene markers. A **Possible camera jump** means several parts of the frame showed a consistent abrupt shift after a few stable frames. **Jump and return** means the image came back close to the previous framing within 300 ms. The details show the moment, the apparent X and Y displacement and the match improvement gained by aligning the images. Markers also appear in **Memory** and through the local connector.
 
-El mismo detector de escena se usa con la pantalla en directo. Marca cambios bruscos que se mantienen lo suficiente para descartar algunos destellos, imágenes casi oscuras de al menos 0,5 s e imágenes casi inmóviles de al menos 2 s. Las marcas se basan en medidas de la imagen y son independientes del juego o aplicación mostrados. Un menú quieto puede producir una marca de imagen casi inmóvil.
+The same scene detector runs on live screens. It marks abrupt changes that last long enough to rule out some flashes, nearly dark images lasting at least 0.5 s and nearly still images lasting at least 2 s. Markers come from image measurements and do not depend on the game or app on screen; a still menu can produce a nearly still marker.
 
-Las marcas se miden desde el primer fotograma de vídeo decodificado. La mejora de coincidencia representa una medida de alineación visual. Los candidatos pueden corresponder a movimientos rápidos intencionados. El detector se centra en desplazamientos globales y puede pasar por alto giros con perspectiva, oclusiones grandes y escenas con poco detalle. Revisa el instante marcado en tu reproductor para confirmar el fallo.
+Markers are timed from the first decoded video frame. The match improvement is a measure of visual alignment. Candidates can also be intentional fast movements. The detector focuses on global shifts and can miss perspective turns, large occlusions and scenes with little detail. Check the marked moment in your player to confirm a glitch.
 
-Para producir marcas en NDJSON desde la consola, usa el siguiente comando. Un registro posterior con el mismo `camera_id` añade la hora de retorno a la marca original.
+To write markers as NDJSON from the console, use the command below. A later record with the same `camera_id` adds the return time to the original marker.
 
 ```powershell
-E:\neurovision\cli\neurovision.exe --video "C:\Videos\partida.mp4" > camera-events.ndjson
+E:\neurovision\cli\neurovision.exe --video "C:\Videos\match.mp4" > camera-events.ndjson
 ```
 
-Añade `--fast` para procesar el archivo a la velocidad que permita el equipo. Las marcas conservan los tiempos del vídeo y también se emiten como registros `scene_mark`.
+Add `--fast` to process the file as fast as the computer allows. Markers keep the video timing and are also written as `scene_mark` records.
 
-[Lectura de vídeo con Media Foundation](https://learn.microsoft.com/en-us/windows/win32/medfound/processing-media-data-with-the-source-reader)
+[Reading video with Media Foundation](https://learn.microsoft.com/en-us/windows/win32/medfound/processing-media-data-with-the-source-reader)
 
-## Consultar la memoria
+## Querying the memory
 
-En **Memoria**, elige un intervalo de 30 segundos, 60 segundos o dos minutos y pulsa **Ver resumen**. Puedes consultarlo mientras la observación continúa o después de detenerla. El resumen muestra los textos en orden de aparición y vincula los avisos de pérdida, reintento y restablecimiento reconocibles en los tres idiomas. El tiempo indicado se mide entre los avisos observados. Si faltan evidencias, el resumen deja constancia de qué avisos se llegaron a ver.
+In **Memory**, choose a range of 30 seconds, 60 seconds or two minutes and select **Show summary**, during or after a session. The summary lists text in the order it appeared and links connection loss, retry and recovery notices recognized in the three languages. The time shown is measured between the observed notices; when evidence is missing, the summary says which notices were seen.
 
-**Detener observación** conserva la cronología para que puedas revisarla. Empezar otra sesión o cerrar la aplicación libera ese historial. La interfaz intenta excluir su propia ventana de la observación. Si Windows no permite hacerlo, puedes moverla a otro monitor.
+**Stop watching** keeps the timeline so you can review it. Starting another session or closing the app clears that history. The window tries to exclude itself from capture; if Windows does not allow it, move it to another monitor.
 
-La lectura usa el idioma compatible de tu perfil de Windows. En el equipo de prueba se verificó español de España. Si el motor OCR no está disponible, la aplicación sigue detectando cambios y te indica el motivo. Los recortes se procesan en memoria. La aplicación no crea archivos de imagen ni necesita conexión para observar o leer texto.
+Text recognition uses a supported language from your Windows profile; Spanish (Spain) was verified on the test machine. If the OCR engine is unavailable, the app keeps detecting changes and explains why. Crops are processed in memory: the app creates no image files and needs no network connection to watch or read text.
 
-## Conectar un cliente de IA
+## Connecting an AI client
 
-Abre **Conexiones avanzadas** en NeuroVision. Activa **Compartir eventos por MCP** para que el conector pueda consultar el estado, las regiones de actividad y el texto detectado. Activa **Compartir imagen por MCP** para dar acceso a la imagen de la fuente elegida. Ambas casillas están desactivadas al abrir la aplicación; los avisos automáticos funcionan con ambas desactivadas.
+Open **Advanced connections** in NeuroVision. Turn on **Share events via MCP** to let the connector read the status, activity regions and recognized text. Turn on **Share live image via MCP** to give access to the image of the chosen source. Both options are off when the app starts; automatic alerts work with both off.
 
-`cli\neurovision_mcp.py` usa el transporte MCP por entrada y salida estándar. Necesita Python 3 y se ejecuta con el mismo usuario y en la misma sesión de Windows que NeuroVision. El intercambio entre ambos procesos se hace en memoria. Si el cliente que configuras utiliza un proveedor en la nube, ese cliente puede incluir el resultado que solicite en el contexto enviado al proveedor.
+`cli\neurovision_mcp.py` uses the MCP stdio transport. It needs Python 3 and runs as the same user, in the same Windows session as NeuroVision; both processes exchange data in memory. If your client uses a cloud provider, that client can include the results it requests in the context it sends to the provider.
 
-Puedes registrar el mismo conector en **Codex** (aplicación y CLI) y **Claude Code**. Si ya hay una sesión abierta, vuelve a cargar su configuración MCP o abre una sesión nueva. Ajusta la ruta de Python si tu instalación usa otra ubicación.
+You can register the same connector in **Codex** (app and CLI) and **Claude Code**. If a session is already open, reload its MCP configuration or start a new session. Adjust the Python path if yours differs.
 
 ```powershell
 codex mcp add neurovision -- C:\Python313\python.exe E:\neurovision\cli\neurovision_mcp.py
 claude mcp add --transport stdio --scope user neurovision -- C:\Python313\python.exe E:\neurovision\cli\neurovision_mcp.py
 ```
 
-En **OpenCode v2**, el comando siguiente lo deja disponible en todos tus proyectos. Comprueba el estado con `opencode mcp list` y selecciona un modelo compatible con imágenes en resultados MCP. En OpenCode v1 añade un servidor local en `mcp.neurovision`, con `type` igual a `local` y `command` como una lista de dos rutas, Python y el conector.
+In **OpenCode v2**, the following command makes it available in all your projects. Check it with `opencode mcp list` and select a model that accepts images in MCP results. In OpenCode v1, add a local server under `mcp.neurovision` with `type` set to `local` and `command` set to a list of two paths: Python and the connector.
 
 ```powershell
 opencode mcp add neurovision --global -- C:\Python313\python.exe E:\neurovision\cli\neurovision_mcp.py
 ```
 
-En un cliente que acepte `mcpServers` y servidores locales, como Claude Desktop o Gemini CLI, añade la entrada `neurovision` a su configuración existente.
+In a client that accepts `mcpServers` and local servers, such as Claude Desktop or Gemini CLI, add the `neurovision` entry to its existing configuration.
 
 ```json
 {
@@ -83,108 +83,92 @@ En un cliente que acepte `mcpServers` y servidores locales, como Claude Desktop 
 }
 ```
 
-El cliente puede pedir `neurovision_status` o `neurovision_recent` con un intervalo de 1 a 120 segundos y un límite de resultados. Puedes pedirle «Consulta NeuroVision y dime en qué instantes del vídeo hubo un salto con retorno». Las marcas aparecen en `camera_marks`, con `time_ms`, `return_time_ms`, `x_per_mille`, `y_per_mille` y `match_improvement_percent`. Los chats web necesitan un conector que pueda acceder al proceso local. Una integración propia puede leer la misma salida JSON y ofrecerla como herramienta al modelo que utilice.
+The client can call `neurovision_status` or `neurovision_recent` with a range of 1 to 120 seconds and a result limit. You can ask it, for example, "Check NeuroVision and tell me when the video jumped and came back." Markers appear in `camera_marks` with `time_ms`, `return_time_ms`, `x_per_mille`, `y_per_mille` and `match_improvement_percent`. Web chats need a connector that can reach the local process. Your own integration can read the same JSON output and offer it as a tool to the model it uses.
 
 ```powershell
 python E:\neurovision\cli\neurovision_mcp.py --json
 ```
 
-La salida `--json` indica `available: false` cuando la conexión local está apagada. Con conexión activa, `schema_version` vale `1`, las marcas `*_ms` corresponden a la sesión y `truncated` indica si la instantánea llegó al límite de eventos o lecturas. El conector presenta lo observado como evidencia. La captura se inicia y detiene desde NeuroVision.
+The `--json` output reports `available: false` when local sharing is off. While sharing, `schema_version` is `1`, `*_ms` times are relative to the session and `truncated` tells whether the snapshot reached its event or reading limit. The connector presents what it observed as evidence; capture is started and stopped from NeuroVision.
 
-[MCP en Codex](https://learn.chatgpt.com/docs/extend/mcp) · [MCP en Claude Code](https://code.claude.com/docs/en/mcp) · [MCP en OpenCode](https://opencode.ai/docs/mcp-servers/) · [Configuración local en Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers) · [MCP en Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md)
+[MCP in Codex](https://learn.chatgpt.com/docs/extend/mcp) · [MCP in Claude Code](https://code.claude.com/docs/en/mcp) · [MCP in OpenCode](https://opencode.ai/docs/mcp-servers/) · [Local servers in Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers) · [MCP in Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md)
 
-## Dar acceso a la imagen en directo
+## Sharing the live image
 
-Marca **Compartir imagen por MCP** en **Conexiones avanzadas** y empieza a observar la fuente elegida. En el cliente puedes pedir «Usa NeuroVision para ver qué acaba de cambiar en mi pantalla». La app reduce la textura en la GPU y mantiene en memoria hasta doce fotogramas consecutivos, con una resolución máxima de 384 × 216 y una cadencia de hasta unos 15 fotogramas por segundo. La memoria se comparte solo en la sesión y con el mismo usuario de Windows.
+Check **Share live image via MCP** in **Advanced connections** and start watching a source. In the client you can ask, for example, "Use NeuroVision to see what just changed on my screen." The app reduces the texture on the GPU and keeps up to twelve consecutive frames in memory, at up to 384 × 216 pixels and about 15 frames per second. The memory is shared only within the Windows session and with the same user.
 
-Un cliente MCP que acepte imágenes puede llamar a `neurovision_look` con `frames` entre 1 y 6. Recibe las imágenes en orden, junto con sus tiempos, su secuencia y el indicador `live` para distinguir una captura activa de sus últimos fotogramas. Un consumidor que necesite suscribirse continuamente puede usar los comandos siguientes. El flujo NDJSON conserva las marcas de tiempo y el flujo PPM puede alimentarse a un lector de vídeo local sin guardar archivos.
+An MCP client that accepts images can call `neurovision_look` with `frames` between 1 and 6. It receives the images in order with their times, sequence numbers and a `live` flag that tells an active capture from its last frames. A consumer that needs a continuous subscription can use the commands below: the NDJSON stream keeps timestamps and the PPM stream can feed a local video reader without writing files.
 
 ```powershell
 python E:\neurovision\cli\neurovision_mcp.py --stream
 python E:\neurovision\cli\neurovision_mcp.py --video-pipe
 ```
 
-Para una captura sin interfaz, inicia `E:\neurovision\cli\neurovision.exe --monitor 0 --share-visual`. En esa modalidad el flujo se cierra al detener el proceso. En la interfaz, al detener la observación quedan disponibles los últimos fotogramas de la sesión hasta que desconectes la opción de imagen o empieces otra sesión. Al desconectarla se elimina su búfer local.
+For capture without the window, run `E:\neurovision\cli\neurovision.exe --monitor 0 --share-visual`; the stream closes when the process stops. In the window, the last frames of a stopped session stay available until you turn image sharing off or start another session. Turning it off deletes its local buffer.
 
-El conector MCP suministra evidencia visual cuando el cliente llama a una herramienta. Para recibir avisos sin abrir un chat, activa el observador descrito en la sección siguiente. La descripción de objetos y escenas depende del modelo visual que conectes. El flujo lleva la imagen de la fuente que elegiste. Windows puede omitir el puntero de hardware y el vídeo protegido.
+The MCP connector provides visual evidence when the client calls a tool. To receive alerts without opening a chat, turn on the observer described in the next section. How well objects and scenes are described depends on the vision model you connect. The stream carries the image of the source you chose; Windows may leave out the hardware pointer and protected video.
 
-## Recibir avisos automáticos con la IA que elijas
+## Automatic alerts from the AI of your choice
 
-1. Selecciona la fuente que quieres observar y abre **Avisos IA**.
-2. Elige un **Proveedor** y el modo **Narración de cambios** o **Cambios relevantes**.
-3. Marca **Activar avisos automáticos** y pulsa **Iniciar observación**. Si ya estás observando una fuente, el motor de avisos arranca al marcar la casilla.
+1. Choose the source to watch and open **AI alerts**.
+2. Pick a **Provider** and the **Narrate changes** or **Important changes** mode.
+3. Check **Enable automatic alerts** and select **Start watching**. If a source is already being watched, alerts start when you check the box.
 
-El observador necesita Python 3. NeuroVision lo busca en su propia carpeta y en las carpetas del `PATH`, nunca en la carpeta desde la que se abrió, y avisa si no lo encuentra.
+The observer needs Python 3. NeuroVision looks for it in its own folder and in the `PATH` folders, never in the folder it was started from, and reports when it cannot find it.
 
-Puedes pulsar **Probar conexión** antes de activar los avisos. NeuroVision envía una imagen de color generada en memoria al proveedor elegido y comprueba que el modelo reconozca el color. La prueba funciona con la observación detenida y solo usa esa imagen. Si eliges un proveedor externo, la consulta puede consumir cuota.
+You can select **Test connection** before enabling alerts. NeuroVision sends a color image generated in memory to the chosen provider and checks that the model recognizes the color. The test works while nothing is being watched and sends only that image. With an external provider, the request may use quota.
 
-**Narración de cambios** describe la escena inicial y los cambios visibles que identifica, como navegación o cambios de actividad. **Cambios relevantes** se centra en avisos, transiciones y resultados evidentes. Ambos modos presentan las observaciones en la pestaña y como notificaciones de Windows, sujetas a las preferencias del sistema.
+**Narrate changes** describes the initial scene and the visible changes it identifies, such as navigation or activity changes. **Important changes** focuses on notices, transitions and clear outcomes. Both modes show their observations in the tab and as Windows notifications, subject to your system settings.
 
-| Proveedor | Cómo conectar |
+| Provider | How to connect |
 | --- | --- |
-| Local · Qwen | Usa el motor instalado en `vision-engine`. Incluye OCR reciente si la lectura local está activada. |
-| Codex · OpenAI | Usa Codex CLI o el motor de la app Codex instalado en Windows con tu sesión iniciada. Ejecuta un análisis efímero y usa el modelo configurado en Codex. |
-| Claude · Anthropic API | Introduce una clave de la API de Anthropic y un identificador de modelo visual. También puedes usar `ANTHROPIC_API_KEY` si está disponible en el entorno de NeuroVision. |
-| Otra IA · API compatible | Introduce la URL completa de Chat Completions, un modelo visual y la clave que requiera ese proveedor. Para OpenAI, por ejemplo, usa `https://api.openai.com/v1/chat/completions`. También admite servicios locales compatibles mediante HTTP en el propio equipo. |
+| Local · Qwen | Uses the engine installed in `vision-engine`. Includes recent OCR when local reading is on. |
+| Codex · OpenAI | Uses Codex CLI or the Codex app engine installed in Windows with your account signed in. Runs a short-lived analysis with the model configured in Codex. |
+| Claude · Anthropic API | Enter an Anthropic API key and a vision model ID. `ANTHROPIC_API_KEY` also works when it is set in NeuroVision's environment. |
+| Other AI · Compatible API | Enter the full Chat Completions URL, a vision model and the key that provider requires. For OpenAI, for example, use `https://api.openai.com/v1/chat/completions`. Local compatible services over HTTP on the same computer also work. |
 
-Para usar Gemini, selecciona **Otra IA**, indica `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` y elige un modelo visual habilitado en tu cuenta. Si usas OpenCode puedes indicar la API y el modelo visual que tengas configurados allí, siempre que su API admita Chat Completions con imágenes. [Compatibilidad de Gemini](https://ai.google.dev/gemini-api/docs/openai)
+To use Gemini, choose **Other AI**, enter `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` and a vision model enabled for your account. With OpenCode you can enter the API and vision model configured there, as long as that API supports Chat Completions with images. [Gemini compatibility](https://ai.google.dev/gemini-api/docs/openai)
 
-La pantalla sigue observándose en el equipo mientras el modelo razona sobre secuencias de fotogramas del búfer en memoria. El programa no guarda archivos de captura. En los proveedores externos, activar los avisos envía fotogramas al servicio seleccionado y puede consumir cuota o generar cargos. Las claves introducidas en el formulario se conservan en memoria durante el uso de la aplicación. Las dos casillas de MCP son independientes del observador automático.
+The screen is watched on your computer while the model reasons over sequences of frames from the in-memory buffer; the program saves no capture files. With external providers, enabling alerts sends frames to the selected service and may use quota or incur charges. Keys typed in the form stay in memory while the app runs. The two MCP options are independent of the automatic observer.
 
-Cuando detecta un cambio aislado y pequeño, el observador puede enviar el contexto general y un par de vistas de la misma zona a resolución original, antes y después. Si se sustituye pronto, conserva la última vista disponible antes de que desaparezca. Esto ayuda a leer indicadores, etiquetas y avisos pequeños en pantallas de alta resolución. La detección depende de que el cambio aparezca en los fotogramas del búfer y tenga suficiente evidencia visual.
+When it sees a small, isolated change, the observer can send the overall context plus a before-and-after pair of the same area at full resolution. If the area is replaced quickly, it keeps the last view before it disappeared. This helps read indicators, labels and small notices on high-resolution screens. Detection depends on the change appearing in the buffered frames with enough visual evidence.
 
-El observador conserva los cambios pendientes en orden. Agrupa hasta tres escenas en una consulta con proveedores externos compatibles. Cada escena recibe su propia decisión. En las consultas agrupadas envía las vistas de antes y después y puede reutilizar imágenes idénticas. Si la respuesta omite alguna escena, la revisa por separado. También verifica de forma individual las escenas breves y los detalles que el modelo descartó en grupo. Qwen local compara una escena por consulta y reduce las imágenes intermedias idénticas.
+The observer keeps pending changes in order and groups up to three scenes in one request with compatible external providers. Each scene gets its own decision. Grouped requests send the before and after views and can reuse identical images. If a reply leaves out a scene, that scene is checked on its own, as are brief scenes and details the model dismissed in a group. Local Qwen compares one scene per request and skips identical intermediate images.
 
-La cola admite hasta 12 escenas pendientes y da preferencia a las breves y a los detalles si se llena. El observador deja al menos dos segundos entre el inicio de las consultas externas y espera algo más si el proveedor está saturado. Los avisos conservan entradas individuales en **Avisos IA** y pueden llegar juntos en una notificación de Windows. Las notificaciones son silenciosas, se agrupan con al menos 15 segundos entre una y otra y se omiten mientras **Avisos IA** está a la vista. Desmarca la casilla o pulsa **Detener observación** para parar el envío y las notificaciones.
+The queue holds up to 12 pending scenes and favors brief scenes and details when it is full. The observer leaves at least two seconds between the starts of external requests and waits longer when a provider is busy. Alerts stay as individual entries in **AI alerts** and can be grouped into one Windows notification. Notifications are silent, at least 15 seconds apart, and skipped while **AI alerts** is on screen. Uncheck the box or select **Stop watching** to stop sending frames and notifications.
 
-El observador recuerda avisos recientes e incidencias como errores y desconexiones durante un máximo de 30 minutos. Puede usar ese contexto para relacionar una recuperación visible con un fallo anterior. El contexto se mantiene en memoria durante la sesión, incluso si pausas los avisos o minimizas la ventana que observas. Se reinicia al empezar una observación o cambiar la conexión con la IA.
+The observer remembers recent alerts and incidents such as errors and disconnections for up to 30 minutes, so it can relate a visible recovery to an earlier failure. This context stays in memory for the session, even if you pause alerts or minimize the watched window, and resets when a new session starts or the AI connection changes.
 
-[Codex App Server](https://learn.chatgpt.com/docs/app-server) · [Visión con Claude](https://platform.claude.com/docs/en/build-with-claude/vision) · [Imágenes en Chat Completions](https://developers.openai.com/api/docs/guides/images-vision?api-mode=chat)
+[Codex App Server](https://learn.chatgpt.com/docs/app-server) · [Vision with Claude](https://platform.claude.com/docs/en/build-with-claude/vision) · [Images in Chat Completions](https://developers.openai.com/api/docs/guides/images-vision?api-mode=chat)
 
-El observador local usa los pesos Qwen3‑VL 2B Instruct GGUF y llama.cpp para Vulkan. Puedes iniciarlo directamente en un monitor por su índice, empezando por cero.
+The local observer uses the Qwen3‑VL 2B Instruct GGUF weights and llama.cpp for Vulkan. You can start it directly on a monitor by its zero-based index.
 
 ```powershell
 & 'E:\neurovision\NeuroVision Directo.exe' --watch-ai 0
 ```
 
-[Pesos oficiales de Qwen3‑VL](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF) · [Procesamiento multimodal local con llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md)
+[Official Qwen3‑VL weights](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF) · [Local multimodal processing with llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md)
 
-## Compilar y probar
+## Building and testing
 
-| Carpeta | Responsabilidad |
+| Folder | Responsibility |
 | --- | --- |
-| `src/desktop/app/` | Ventana principal: recibe los mensajes de Windows y coordina vistas y servicios. |
-| `src/desktop/views/` | Una clase por parte de la ventana: cabecera, barra lateral, pestañas, cronología, memoria, avisos IA y conexiones. |
-| `src/desktop/services/` | Sesión de captura, observador de IA, compartición MCP, notificaciones y cola de mensajes entre hilos. |
-| `src/desktop/model/` | Datos de la sesión (filas de la cronología y memoria de texto), probados sin ventana. |
-| `src/desktop/ui/` | Piezas Win32 comunes: estilo, escala DPI, fuentes, creación y dibujo de controles. |
-| `src/desktop/text/`, `dialogs/`, `resources/` | Traducciones y preferencias, selectores de fuente e icono. |
-| `src/capture/` | Captura de pantalla, ventanas, vídeo y cámaras. |
-| `src/session/` | Coordina la captura, el análisis y la publicación de cada observación. |
-| `src/vision/` | Detección de cambios y movimiento, OCR y memoria local. |
-| `src/integrations/` | Observador de IA, proveedores, MCP y comunicación local. |
-| `src/cli/` | Entrada del ejecutable de consola. |
-| `tests/` | Pruebas de idioma, avisos, cronología, teclado, lectura y comunicación MCP. |
-| `assets/` | Logotipo original en PNG transparente e icono de Windows en varios tamaños. |
-| `samples/` | Vídeo de prueba y un análisis de ejemplo; el vídeo no se guarda en git. |
+| `src/desktop/app/` | Main window: receives Windows messages and coordinates views and services. |
+| `src/desktop/views/` | One class per part of the window: header, sidebar, tabs, timeline, memory, AI alerts and connections. |
+| `src/desktop/services/` | Capture session, AI observer, MCP sharing, notifications and the message queue between threads. |
+| `src/desktop/model/` | Session data (timeline rows and text memory), tested without a window. |
+| `src/desktop/ui/` | Shared Win32 building blocks: style, DPI scaling, fonts, control creation and drawing. |
+| `src/desktop/text/`, `dialogs/`, `resources/` | Translations and preferences, source pickers and the icon. |
+| `src/capture/` | Screen, window, video and camera capture. |
+| `src/session/` | Coordinates capture, analysis and publishing for each session. |
+| `src/vision/` | Change and motion detection, OCR and local memory. |
+| `src/integrations/` | AI observer, providers, MCP and local communication. |
+| `src/cli/` | Console executable entry point. |
+| `tests/` | Tests for languages, alerts, timeline, keyboard handling, reading and MCP communication. |
+| `assets/` | Logo as a transparent PNG and a Windows icon in several sizes. |
+| `samples/` | Sample video and analysis; the video is not stored in git. |
 
-El logotipo se creó con el generador de imágenes integrado. El archivo ICO usa la misma imagen ajustada a los tamaños de Windows.
-
-<details>
-<summary>Prompt del logotipo</summary>
-
-```text
-Use case: logo-brand.
-Asset type: one finished square logomark for NeuroVision, a native Windows app for live visual perception. It will be used at 16–48 px, including as the Windows app icon and inside a dark navy desktop header.
-Subject: a single stylized eye with a clear central lens, drawn with chunky precise mint lines inside a deep teal rounded square. Give the eye an original, restrained optical detail, such as a single offset open ring around its pupil. Keep the silhouette unmistakable at 16 pixels.
-Style: flat geometric product identity. Clean solid fills, uniform contours and deliberate negative space. Dark teal tile (#124A43), mint eye (#7DE7CC) and a small bright mint center. The outer canvas beyond the rounded tile must be real transparent alpha. 
-Composition: centered, straight on, square, tile fills roughly 92% of the frame with consistent padding. Keep the eye inset noticeably from the edges of the tile. 
-No text, initials, border outside the tile, floating parts, additional marks, shadows, gradients, bevels, texture, glossy effects, mockups or watermarks. Output precisely one icon.
-```
-
-</details>
-
-Necesitas Windows 10 (1703 o posterior) o Windows 11, CMake 3.21 o posterior, las herramientas C++ de Visual Studio, el SDK de Windows y una GPU compatible con Direct3D 11. Ejecuta en PowerShell desde el directorio del proyecto.
+You need Windows 10 (1703 or later) or Windows 11, CMake 3.21 or later, the Visual Studio C++ tools, the Windows SDK and a Direct3D 11 GPU. Run the following in PowerShell from the project folder.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -194,42 +178,42 @@ cmake --install build --config Release --prefix .
 .\NeuroVision.exe
 ```
 
-La interfaz también se puede abrir desde `build\Release\NeuroVisionApp.exe`. Para registrar eventos o consumirlos desde otro proceso, usa el ejecutable de consola. Los índices de consola empiezan en cero.
+The window can also be opened from `build\Release\NeuroVisionApp.exe`. To record events or consume them from another process, use the console executable. Console indexes start at zero.
 
 ```powershell
 .\build\Release\neurovision.exe --list
 .\build\Release\neurovision.exe --monitor 0 --seconds 15 --ocr > events.ndjson
 ```
 
-También puedes observar una ventana por parte de su título o una cámara por su índice. `--list-windows` y `--list-cameras` muestran las disponibles.
+You can also watch a window by part of its title or a camera by its index; `--list-windows` and `--list-cameras` show what is available.
 
 ```powershell
-.\build\Release\neurovision.exe --window "Bloc de notas" --seconds 30 --ocr > window.ndjson
+.\build\Release\neurovision.exe --window "Notepad" --seconds 30 --ocr > window.ndjson
 .\build\Release\neurovision.exe --camera 0 --seconds 30 > camera.ndjson
 ```
 
-`--list` enumera los monitores de la sesión. Tras escoger el índice, puedes omitir `--seconds` para observar hasta pulsar `Ctrl+C`. Redirige la salida a un archivo o a un consumidor. Si muestras los eventos en el mismo monitor observado, el texto de la consola genera actividad visual por sí mismo.
+`--list` lists the monitors in the session. After choosing an index you can omit `--seconds` to watch until `Ctrl+C`. Redirect the output to a file or a consumer. If you show the events on the monitor being watched, the console text itself creates visual activity.
 
-Las autopruebas están en un ejecutable aparte, `build\Release\neurovision_selftest.exe`, que no se instala. `ctest` las ejecuta todas; por ejemplo, `--gpu` dibuja texturas en la GPU y comprueba un destello de un fotograma, una región móvil, una escena estática y la conservación de los dos eventos sin observar el escritorio.
+The self-tests live in a separate executable, `build\Release\neurovision_selftest.exe`, which is not installed. `ctest` runs them all; for example, `--gpu` draws textures on the GPU and checks a one-frame flash, a moving region, a static scene and that both events are kept, without watching the desktop.
 
-## Qué produce el motor
+## What the engine produces
 
-DXGI entrega las actualizaciones del monitor como texturas. Direct3D 11 conserva dos texturas en VRAM y un shader HLSL cuenta los píxeles que cambian por bloque de 32 × 32, usando los tres canales de color. La CPU lee ese recuento compacto, agrupa los bloques con actividad y asocia regiones cercanas entre observaciones. La agrupación admite un bloque sin actividad entre bordes horizontales o verticales.
+DXGI delivers monitor updates as textures. Direct3D 11 keeps two textures in VRAM and an HLSL shader counts the pixels that change in each 32 × 32 block, across all three color channels. The CPU reads that compact count, groups active blocks and links nearby regions between observations. Grouping tolerates one inactive block between horizontal or vertical edges.
 
-Con la lectura activada, el motor hace una copia de las regiones seleccionadas antes de que llegue el siguiente fotograma. Una cola acotada conserva esos recortes y un hilo independiente los pasa al OCR de Windows. El resultado conserva el identificador y la hora del fotograma en que se vio el texto. Las etiquetas **Aviso** y **Posible error** se asignan por palabras como «advertencia», «warning», «error» o «fallo».
+With reading enabled, the engine copies the selected regions before the next frame arrives. A bounded queue keeps those crops and a separate thread passes them to Windows OCR. Each result keeps the id and time of the frame where the text was seen. The **Notice** and **Possible error** labels come from words such as "warning", "advertencia", "error" or "fallo".
 
-La salida es NDJSON, con un objeto JSON por línea. `source` indica la geometría al iniciar o reanudar el flujo. Los campos `first_region` y `latest_region` son rectángulos `[izquierda, arriba, derecha, abajo]` en píxeles de la textura, con origen arriba a la izquierda y borde inferior y derecho exclusivos. `dxgi_rotation` es el valor de `DXGI_MODE_ROTATION` para convertir esas coordenadas a la orientación del monitor.
+The output is NDJSON, one JSON object per line. `source` gives the geometry when the stream starts or resumes. `first_region` and `latest_region` are `[left, top, right, bottom]` rectangles in texture pixels, with the origin at the top left and exclusive right and bottom edges. `dxgi_rotation` is the `DXGI_MODE_ROTATION` value needed to map those coordinates to the monitor orientation.
 
-Un evento `visual_activity` conserva su `id` durante su ciclo de vida. `started` indica actividad nueva, `updated` actualiza su posición como máximo cada 100 ms, `ended` indica que han pasado al menos 250 ms sin cambios asociados e `interrupted` indica que se interrumpió la observación. `first_seen_ms`, `last_seen_ms` y `time_ms` usan milisegundos desde el inicio de la sesión. El proceso retiene hasta 128 eventos cerrados en memoria. Si rediriges la salida, el historial de esa sesión queda disponible en el archivo generado.
+A `visual_activity` event keeps its `id` for its whole lifetime. `started` reports new activity, `updated` moves it at most every 100 ms, `ended` means at least 250 ms passed without related changes and `interrupted` means watching was interrupted. `first_seen_ms`, `last_seen_ms` and `time_ms` are milliseconds since the session started. The process keeps up to 128 closed events in memory; when you redirect the output, the full history of the session is in the file.
 
-Con `--ocr`, `reader_status` indica si la lectura está disponible. Cada `reading` incluye el `id` del evento de origen, `time_ms` del recorte, su `region`, el texto y una categoría `text`, `notice` o `possible_error`. El resultado puede llegar después de que se haya cerrado el evento visual.
+With `--ocr`, `reader_status` tells whether reading is available. Each `reading` includes the `id` of its source event, the crop's `time_ms`, its `region`, the text and a `text`, `notice` or `possible_error` category. A reading can arrive after its visual event has ended.
 
-En `session_end`, `frames_processed` incluye el fotograma inicial de referencia. `frames_coalesced` cuenta las actualizaciones intermedias que DXGI notificó como acumuladas. Durante un juego o vídeo, un cambio puede pasar desapercibido si ocurre enteramente entre las actualizaciones disponibles.
+In `session_end`, `frames_processed` includes the initial reference frame and `frames_coalesced` counts the intermediate updates DXGI reported as accumulated. During a game or video, a change can go unnoticed if it happens entirely between available updates.
 
-## Alcance de esta etapa
+## Current scope
 
-El seguimiento describe regiones de **cambio visual**. Dos regiones cercanas pueden fusionarse y una región deja de generar actividad si permanece estática. Un destello que cae por debajo del umbral de su bloque puede pasar desapercibido. La tasa de procesamiento depende de la GPU, de la lectura síncrona del recuento y de que el consumidor lea la salida. Un cambio de modo invalida la sesión de DXGI y el motor intenta reabrir el mismo monitor. Si Windows deja de dar acceso al escritorio durante la observación, por ejemplo con la pantalla de bloqueo o un aviso de UAC, la observación se pausa con un único `source_disconnected` y se reanuda cuando vuelve el acceso. Con la salida redirigida a otro proceso, la consola se detiene cuando ese proceso deja de leer.
+Tracking describes regions of **visual change**. Two nearby regions can merge, and a region stops producing activity once it is static. A flash below its block's threshold can go unnoticed. Throughput depends on the GPU, on the synchronous read of the change count and on the consumer reading the output. A display mode change invalidates the DXGI session and the engine tries to reopen the same monitor. If Windows denies access to the desktop during a session, for example on the lock screen or a UAC prompt, watching pauses with a single `source_disconnected` record and resumes when access returns. With the output piped to another process, the console stops when that process stops reading.
 
-La lectura analiza regiones de hasta 896 × 448 píxeles con un límite de ocho recortes por segundo. El texto muy pequeño, las zonas que cambian demasiado y los avisos sin texto pueden pasar desapercibidos. La categoría «Posible error» sirve como pista para revisar el texto detectado. La memoria identifica secuencias de conexión por frases reconocidas y muestra el texto como evidencia. Su resumen se limita al intervalo seleccionado y se actualiza con cada consulta.
+Reading analyzes regions up to 896 × 448 pixels, at most eight crops per second; small text gets a second, enlarged pass. Very small text, areas that change too much and notices without text can go unnoticed. The "Possible error" category is a hint to review the recognized text. The memory identifies connection sequences from recognized phrases and shows the text as evidence; its summary covers the selected range and is rebuilt on every query.
 
-Documentación de Windows. [Duplicación de escritorio](https://learn.microsoft.com/es-es/windows/win32/direct3ddxgi/desktop-dup-api) · [Motor OCR](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine)
+Windows documentation: [Desktop Duplication](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) · [OCR engine](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine)
