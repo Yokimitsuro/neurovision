@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from threading import Timer
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -28,6 +29,8 @@ BATCH_SCHEMA = {
     'required': ['results'], 'additionalProperties': False,
 }
 ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
+claude_max_tokens = 2048
+request_timeout = 60
 
 
 class ObserverError(RuntimeError):
@@ -97,6 +100,7 @@ class HttpObserver:
         try:
             url = urlsplit(self.endpoint)
             local = url.hostname in ('localhost', '127.0.0.1', '::1')
+            url.port  # A malformed or out-of-range port is a configuration error, not a network failure.
             if (not url.hostname or url.username or url.password or url.query or url.fragment
                     or not (url.scheme == 'https' or (local and url.scheme == 'http'))):
                 raise ValueError
@@ -123,13 +127,15 @@ class HttpObserver:
         body = {'model': self.model, 'messages': [{'role': 'user', 'content': content}]}
         if self.claude:
             headers.update({'x-api-key': self.key, 'anthropic-version': '2023-06-01'})
-            body.update(system=system, max_tokens=max(300, 150 * count))
+            # Current Claude models reason before answering and those tokens count against max_tokens.
+            body.update(system=system, max_tokens=claude_max_tokens + 1024 * count)
         else:
             if self.key:
                 headers['Authorization'] = 'Bearer ' + self.key
             body['messages'].insert(0, {'role': 'system', 'content': system})
         try:
-            with self.opener.open(Request(self.endpoint, json.dumps(body).encode('utf-8'), headers), timeout=30) as reply:
+            with self.opener.open(Request(self.endpoint, json.dumps(body).encode('utf-8'), headers),
+                                  timeout=request_timeout) as reply:
                 result = json.loads(reply.read(1024 * 1024))
         except HTTPError as error:
             code = str(error.code)
@@ -137,13 +143,18 @@ class HttpObserver:
             if error.code in (408, 429) or 500 <= error.code < 600:
                 raise TemporaryError('http|' + code) from None
             raise ObserverError('http|' + code) from None
-        except (URLError, TimeoutError, ConnectionError):
+        except (URLError, TimeoutError, ConnectionError, HTTPException):
             raise TemporaryError('connection') from None
+        except (ValueError, RecursionError):
+            # A proxy or captive portal can answer 200 with a page instead of JSON.
+            raise TemporaryError('invalid_reply') from None
         try:
             if self.claude:
+                if result.get('stop_reason') == 'refusal':
+                    return ''
                 return ''.join(block['text'] for block in result['content'] if block['type'] == 'text')
             return result['choices'][0]['message']['content']
-        except (KeyError, TypeError, IndexError):
+        except (KeyError, TypeError, IndexError, AttributeError):
             raise ObserverError('invalid_reply') from None
 
 

@@ -108,10 +108,7 @@ void DesktopUi::show_report() {
 }
 
 void DesktopUi::trim_rows() {
-    while (rows_.size() > 220) {
-        // Activity keys precede camera markers, so dense motion cannot displace a camera result.
-        rows_.erase(rows_.begin());
-    }
+    trim_timeline(rows_);
 }
 
 std::wstring DesktopUi::camera_summary(const CameraMark& mark) const {

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 
 namespace neurovision {
 namespace {
@@ -213,11 +214,14 @@ void observe_monitor(const Monitor& monitor, bool read_text, Milliseconds durati
     std::uint64_t skipped = 0;
     Milliseconds latest_time = 0;
     Milliseconds next_stats = 0;
+    bool had_access = false;
+    bool connected = false;
     while (running()) {
         try {
             const Gpu gpu(monitor.adapter.Get());
             LiveFrames visual(gpu, perception, reader.get(), camera, scene, sink);
             Desktop desktop(gpu, monitor);
+            had_access = connected = true;
             while (running()) {
                 const bool detail_enabled = share_details && share_details();
                 visual.collect();
@@ -242,16 +246,23 @@ void observe_monitor(const Monitor& monitor, bool read_text, Milliseconds durati
             }
             visual.collect(true);
         } catch (const GraphicsError& error) {
-            if (error.code() != DXGI_ERROR_ACCESS_LOST && error.code() != DXGI_ERROR_DEVICE_REMOVED &&
-                error.code() != DXGI_ERROR_DEVICE_RESET) {
+            const auto code = error.code();
+            const bool lost = code == DXGI_ERROR_ACCESS_LOST || code == DXGI_ERROR_DEVICE_REMOVED ||
+                              code == DXGI_ERROR_DEVICE_RESET;
+            // The lock screen, UAC prompts and session switches deny duplication until the desktop returns.
+            const bool denied = had_access && (code == E_ACCESSDENIED || code == DXGI_ERROR_SESSION_DISCONNECTED ||
+                                               code == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE);
+            if (!lost && !denied) {
                 throw;
             }
-            latest_time = clock.elapsed();
-            send_events(perception.interrupt(latest_time), sink);
-            send_scenes(scene.finish(latest_time), sink);
-            camera.reset();
-            sink(Disconnected{latest_time});
-            Sleep(100);
+            if (std::exchange(connected, false)) {
+                latest_time = clock.elapsed();
+                send_events(perception.interrupt(latest_time), sink);
+                send_scenes(scene.finish(latest_time), sink);
+                camera.reset();
+                sink(Disconnected{latest_time});
+            }
+            Sleep(denied ? 250 : 100);
         }
     }
     send_events(perception.interrupt(clock.elapsed()), sink);

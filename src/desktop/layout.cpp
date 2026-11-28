@@ -1,5 +1,6 @@
 #include "desktop/desktop_ui.hpp"
 #include "desktop/preferences.hpp"
+#include "desktop/read_only_text.hpp"
 #include "desktop/resource.h"
 #include "desktop/text_format.hpp"
 
@@ -129,6 +130,9 @@ void DesktopUi::create_controls() {
     test_button_ = control(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW, test_connection_id);
     test_result_ = control(L"STATIC", L"");
     alerts_view_ = control(L"EDIT", L"", read_only);
+    for (const auto pane : {details_, report_, alerts_view_}) {
+        keep_dialog_keys(pane);
+    }
     connections_title_ = control(L"STATIC", L"");
     connections_hint_ = control(L"STATIC", L"");
     share_ = control(L"BUTTON", L"", WS_TABSTOP | BS_AUTOCHECKBOX, share_id);

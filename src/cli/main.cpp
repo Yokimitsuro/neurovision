@@ -9,10 +9,13 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string_view>
 
 namespace {
@@ -28,6 +31,33 @@ BOOL WINAPI stop_handler(DWORD type) {
         return TRUE;
     }
     return FALSE;
+}
+
+// A consumer such as `| head` can close the pipe while the screen is quiet and nothing is printed.
+bool output_closed() {
+    static ULONGLONG next_check = 0;
+    const auto now = GetTickCount64();
+    if (now < next_check) {
+        return false;
+    }
+    next_check = now + 500;
+    const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (output == INVALID_HANDLE_VALUE || !output || GetFileType(output) != FILE_TYPE_PIPE) {
+        return false;
+    }
+    DWORD written = 0;
+    if (WriteFile(output, "", 0, &written, nullptr)) {
+        return false;
+    }
+    const auto error = GetLastError();
+    return error == ERROR_NO_DATA || error == ERROR_BROKEN_PIPE;
+}
+
+bool should_stop() {
+    if (!stop_requested.load(std::memory_order_relaxed) && output_closed()) {
+        stop_requested.store(true, std::memory_order_relaxed);
+    }
+    return stop_requested.load(std::memory_order_relaxed);
 }
 
 const char* phase_name(Phase phase) {
@@ -100,6 +130,10 @@ void print_update(const SessionUpdate& update, std::size_t index) {
         return;
     }
     std::cout << '\n' << std::flush;
+    if (!std::cout) {
+        // Nobody reads the events any more, so observing further would only spend GPU time.
+        stop_requested.store(true, std::memory_order_relaxed);
+    }
 }
 
 int list_monitors() {
@@ -140,7 +174,7 @@ void watch(std::size_t monitor_index, Milliseconds duration, bool use_reader, bo
     std::mutex output;
     VisualFeed feed;
     open_visual_feed(feed, share);
-    observe_monitor(available[monitor_index], use_reader, duration, [] { return stop_requested.load(); },
+    observe_monitor(available[monitor_index], use_reader, duration, should_stop,
                     [&](SessionUpdate update) {
         const std::lock_guard lock(output);
         if (auto* frame = std::get_if<VisualFrame>(&update)) {
@@ -166,7 +200,7 @@ void watch_video(bool use_reader, VideoPlayback speed, bool share) {
     std::mutex output;
     VisualFeed feed;
     open_visual_feed(feed, share);
-    observe_video(arguments.get()[2], use_reader, [] { return stop_requested.load(); },
+    observe_video(arguments.get()[2], use_reader, should_stop,
                   [&](SessionUpdate update) {
         const std::lock_guard lock(output);
         if (auto* frame = std::get_if<VisualFrame>(&update)) {
@@ -246,6 +280,74 @@ void self_test_feed(std::string_view identifier = {}) {
                                memory.review(5000, 5000)));
     std::cout << "Synthetic feed ready\n" << std::flush;
     std::cin.get();
+}
+
+RegionPixels rendered_text(std::uint64_t id, const wchar_t* text) {
+    constexpr int width = 480;
+    constexpr int height = 96;
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
+    void* bits = nullptr;
+    const auto dc = CreateCompatibleDC(nullptr);
+    const auto bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    const auto font = CreateFontW(-48, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                  CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    if (!dc || !bitmap || !bits || !font) {
+        throw std::runtime_error("Unable to draw the reader test image");
+    }
+    const auto old_bitmap = SelectObject(dc, bitmap);
+    const auto old_font = SelectObject(dc, font);
+    RECT area{0, 0, width, height};
+    FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(0, 0, 0));
+    DrawTextW(dc, text, -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    GdiFlush();
+    const auto* first = static_cast<const std::uint8_t*>(bits);
+    RegionPixels pixels{{id, 0, {0, 0, width, height}}, std::vector<std::uint8_t>(first, first + width * height * 4)};
+    SelectObject(dc, old_font);
+    SelectObject(dc, old_bitmap);
+    DeleteObject(font);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    return pixels;
+}
+
+void self_test_reader() {
+    std::mutex lock;
+    std::condition_variable changed;
+    std::vector<Reading> readings;
+    bool unavailable = false;
+    RegionReader reader(
+        [&](Reading reading) {
+            const std::lock_guard guard(lock);
+            readings.push_back(std::move(reading));
+            changed.notify_all();
+        },
+        [&](bool available, std::wstring) {
+            const std::lock_guard guard(lock);
+            unavailable = !available;
+            changed.notify_all();
+        });
+    for (int attempt = 0; attempt < 1000 && !reader.ready(); ++attempt) {
+        {
+            const std::lock_guard guard(lock);
+            if (unavailable) {
+                std::cout << "Windows OCR is unavailable; reader recovery self-test skipped.\n";
+                return;
+            }
+        }
+        Sleep(10);
+    }
+    expect(reader.ready(), "Windows OCR did not start");
+    // Pixels that do not cover their region make Windows OCR reject the crop.
+    expect(reader.enqueue({{1, 0, {0, 0, 64, 64}}, {}}), "The reader must accept the damaged crop");
+    expect(reader.enqueue(rendered_text(2, L"WARNING 42")), "The reader must accept the valid crop");
+    std::unique_lock guard(lock);
+    changed.wait_for(guard, std::chrono::seconds(20), [&] { return !readings.empty() || unavailable; });
+    expect(!unavailable && readings.size() == 1 && readings[0].request.id == 2,
+           "One rejected crop must not stop local reading for the rest of the session");
+    std::cout << "Reader recovery self-test passed.\n";
 }
 
 CameraImage test_scene(int dx, int dy, unsigned scene = 0) {
@@ -478,6 +580,10 @@ int main(int argc, char** argv) {
         }
         if (mode == "--self-test-scenes" && argc == 2) {
             self_test_scenes();
+            return 0;
+        }
+        if (mode == "--self-test-reader" && argc == 2) {
+            self_test_reader();
             return 0;
         }
         if (mode == "--video" && argc >= 3) {

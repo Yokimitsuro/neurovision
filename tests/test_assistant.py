@@ -8,9 +8,11 @@ from threading import Event
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'integrations'))
+from http.client import IncompleteRead
+from urllib.error import HTTPError
 from neurovision_ai import (Alerts, ChangeGate, LocalModel, MISSING, ObservationMemory, PendingFrames, Scene,
-                            batch_alerts, observe, parse_alert, reason, scene_prompt, test_vision)
-from observer_backends import ANTHROPIC_URL, HttpObserver, ObserverError, batch_parts
+                            batch_alerts, emit, json_reply, observe, parse_alert, reason, scene_prompt, test_vision)
+from observer_backends import ANTHROPIC_URL, HttpObserver, ObserverError, TemporaryError, batch_parts
 
 
 def image(milliseconds, alert=False, cursor=False, recovered=False):
@@ -189,5 +191,91 @@ with patch('neurovision_ai.secrets.choice', return_value='green'), patch.object(
         assert str(error) == 'vision_probe_failed'
     else:
         raise AssertionError('The wrong color must fail the connection test.')
+    explain.return_value = '{"alert": true, "message": "Green."}'
+    test_vision(local)
+    explain.return_value = '{"alert": true, "message": "green or red"}'
+    try:
+        test_vision(local)
+    except ObserverError as error:
+        assert str(error) == 'vision_probe_failed'
+    else:
+        raise AssertionError('An ambiguous color must fail the connection test.')
 
-print('Grouped scenes, individual fallback, ordered alerts and visual API payloads passed.')
+
+def expect_error(kind, code, action):
+    try:
+        action()
+    except kind as error:
+        assert str(error) == code, error
+    else:
+        raise AssertionError(f'Expected {kind.__name__}({code})')
+
+
+assert json_reply('Here is the result: {"alert": true, "message": "Hola"} done') == {'alert': True, 'message': 'Hola'}
+assert json_reply(None) is None and json_reply(['not', 'text']) is None
+
+# Unreadable answers are skipped and reported once; a readable one restores the ready state.
+garbled = iter(['Sorry, no JSON.', '', None, 'Result: {"alert": true, "message": "Se abrió un diálogo."}'])
+model = type('Garbled', (), {'explain': lambda self, images, system, prompt: next(garbled)})()
+signals, done, errors = [], Event(), Queue()
+pending = PendingFrames()
+pending.begin(9)
+for milliseconds in (100, 200, 300, 400):
+    pending.put(Scene(9, [image(milliseconds)], []))
+
+
+def record(kind, *values):
+    signals.append((kind, *values))
+    if kind == 'alert':
+        done.set()
+
+
+with patch('neurovision_ai.read_visual', return_value=(9, True, [])), patch('neurovision_ai.emit', record):
+    reason(model, 'es', '.fixture', False, pending, done, errors, False)
+assert errors.empty()
+assert signals == [('retry', 'invalid_reply'), ('state', 'ready'), ('alert', 400, 'Se abrió un diálogo.')], signals
+
+# An unexpected failure must stop the worker visibly instead of leaving the app in the ready state.
+broken = type('Broken', (), {'explain': lambda self, *args: (_ for _ in ()).throw(IncompleteRead(b''))})()
+done, errors = Event(), Queue()
+pending.put(Scene(9, [image(500)], []))
+with patch('neurovision_ai.read_visual', return_value=(9, True, [])), patch('neurovision_ai.emit', record):
+    reason(broken, 'es', '.fixture', False, pending, done, errors, False)
+assert done.is_set() and isinstance(errors.get_nowait(), IncompleteRead)
+
+output = type('Output', (), {'buffer': BytesIO()})()
+with patch('neurovision_ai.sys.stdout', output):
+    emit('alert', 1, 'texto \ud83d roto')
+assert output.buffer.getvalue() == b'alert\t1\ttexto ? roto\n'
+
+with patch.object(local, 'request', side_effect=HTTPError('http://127.0.0.1', 503, 'busy', {}, None)):
+    expect_error(TemporaryError, 'http|503', lambda: local.explain(frames, 'Observe.', 'Compare the scene.'))
+with patch.object(local, 'request', side_effect=TimeoutError()):
+    expect_error(TemporaryError, 'connection', lambda: local.explain(frames, 'Observe.', 'Compare the scene.'))
+
+expect_error(ObserverError, 'invalid_endpoint', lambda: HttpObserver('compatible', 'http://localhost:abc/v1', 'm', ''))
+expect_error(ObserverError, 'invalid_endpoint', lambda: HttpObserver('compatible', 'http://127.0.0.1:99999/v1', 'm', ''))
+
+
+class RawEndpoint:
+    def __init__(self, body):
+        self.body, self.sent = body, None
+
+    def open(self, request, timeout):
+        self.sent = json.loads(request.data)
+        if isinstance(self.body, Exception):
+            raise self.body
+        return BytesIO(self.body)
+
+
+portal = HttpObserver('compatible', 'http://127.0.0.1/v1/chat/completions', 'test-model', '')
+portal.opener = RawEndpoint(b'<html>Sign in to the network</html>')
+expect_error(TemporaryError, 'invalid_reply', lambda: portal.explain(frames, 'Observe.', 'Compare the scene.'))
+portal.opener = RawEndpoint(IncompleteRead(b''))
+expect_error(TemporaryError, 'connection', lambda: portal.explain(frames, 'Observe.', 'Compare the scene.'))
+claude = HttpObserver('claude', '', 'test-model', 'test-key')
+claude.opener = RawEndpoint(json.dumps({'stop_reason': 'refusal', 'content': []}).encode())
+assert claude.explain(frames, 'Observe.', 'Compare the scene.') == ''
+assert claude.opener.sent['max_tokens'] >= 2048
+
+print('Grouped scenes, individual fallback, ordered alerts, provider failures and visual API payloads passed.')

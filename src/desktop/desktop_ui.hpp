@@ -3,6 +3,7 @@
 #include "desktop/style.hpp"
 #include "capture/camera_capture.hpp"
 #include "desktop/locale.hpp"
+#include "desktop/timeline_rows.hpp"
 #include "integrations/assistant_process.hpp"
 #include "integrations/local_feed.hpp"
 #include "session/session.hpp"
@@ -32,9 +33,6 @@ enum class View { timeline, memory, assistant, connections };
 inline constexpr UINT tray_message = WM_APP + 42;
 inline constexpr UINT_PTR update_timer_id = 1;
 inline constexpr UINT update_interval_ms = 100;
-
-inline constexpr std::uint64_t camera_row_tag = std::uint64_t{1} << 63;
-inline constexpr std::uint64_t scene_row_tag = camera_row_tag | (std::uint64_t{1} << 62);
 
 struct Row {
     Event event;

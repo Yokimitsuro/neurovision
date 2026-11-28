@@ -14,6 +14,7 @@ import subprocess
 import sys
 from threading import Condition, Event, Thread
 import time
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -50,6 +51,8 @@ LANGUAGES = {
     'en': 'Write the message in English.',
     'fr': 'Rédige le message en français, même si le texte à l’écran est dans une autre langue.',
 }
+inference_timeout = 90
+invalid_reply_notice = 3
 
 
 class LocalModel:
@@ -111,6 +114,21 @@ class LocalModel:
         with self.opener.open(Request(self.url + endpoint, data=payload, headers=headers), timeout=timeout) as reply:
             return json.load(reply)
 
+    def complete(self, request):
+        # A slow GPU or CPU can exceed a short deadline; a busy or failing server is retried while it runs.
+        try:
+            reply = self.request('/v1/chat/completions', request, timeout=inference_timeout)
+        except HTTPError as error:
+            error.close()
+            if error.code in (408, 429) or error.code >= 500:
+                raise TemporaryError(f'http|{error.code}') from None
+            raise
+        except (URLError, TimeoutError, ConnectionError, HTTPException):
+            if self.process and self.process.poll() is not None:
+                raise RuntimeError(f'The local llama.cpp process exited ({self.process.returncode}).') from None
+            raise TemporaryError('connection') from None
+        return reply['choices'][0]['message']['content']
+
     def explain(self, images, system, prompt):
         if len(images) == 3:
             (middle, middle_pixels), (last, last_pixels) = images[1:]
@@ -121,8 +139,7 @@ class LocalModel:
         request = {'model': 'neurovision-qwen', 'temperature': 0, 'max_tokens': 100,
                    'response_format': {'type': 'json_object', 'schema': ALERT_SCHEMA},
                    'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': content}]}
-        reply = self.request('/v1/chat/completions', request)
-        return reply['choices'][0]['message']['content']
+        return self.complete(request)
 
     def warmup(self, language):
         width, height = 384, 216
@@ -132,12 +149,24 @@ class LocalModel:
 
 
 def json_reply(content):
-    if isinstance(content, str):
-        content = re.sub(r'^\s*```(?:json)?\s*|\s*```\s*$', '', content)
+    if not isinstance(content, str):
+        return None
+    content = re.sub(r'^\s*```(?:json)?\s*|\s*```\s*$', '', content)
     try:
         return json.loads(content)
-    except (TypeError, ValueError):
-        return None
+    except (ValueError, RecursionError):
+        pass
+    # Some models wrap the requested object in a sentence; accept the first complete object.
+    decoder = json.JSONDecoder()
+    start = content.find('{')
+    for _ in range(16):
+        if start < 0:
+            break
+        try:
+            return decoder.raw_decode(content, start)[0]
+        except (ValueError, RecursionError):
+            start = content.find('{', start + 1)
+    return None
 
 
 def alert_message(answer):
@@ -151,13 +180,9 @@ def alert_message(answer):
     return message[:240]
 
 
-def parse_alert(content, validate=False):
+def parse_alert(content):
     message = alert_message(json_reply(content))
-    if message is MISSING:
-        if validate:
-            raise ObserverError('invalid_reply')
-        return None
-    return message
+    return None if message is MISSING else message
 
 
 def test_vision(model):
@@ -173,7 +198,8 @@ def test_vision(model):
     if (not isinstance(reply, dict) or reply.get('alert') is not True
             or not isinstance(reply.get('message'), str)):
         raise ObserverError('invalid_reply')
-    if reply['message'].strip().casefold() != expected:
+    named = set(re.findall(r'[a-z]+', reply['message'].casefold())) & colors.keys()
+    if named != {expected}:
         raise ObserverError('vision_probe_failed')
 
 
@@ -325,7 +351,8 @@ class ObservationMemory:
 
 def emit(kind, *values):
     line = '\t'.join((kind, *(str(value).replace('\r', ' ').replace('\n', ' ').replace('\t', ' ') for value in values)))
-    sys.stdout.buffer.write((line + '\n').encode('utf-8'))
+    # Model text can contain lone surrogates from JSON escapes; they must not stop the observer.
+    sys.stdout.buffer.write((line + '\n').encode('utf-8', errors='replace'))
     sys.stdout.buffer.flush()
 
 
@@ -358,6 +385,21 @@ def reason(model, language, suffix, narrative, work, done, errors, remote, histo
     alerts, memory, previous_session = Alerts(), ObservationMemory(), None
     retry_wait = 0
     next_attempt = 0
+    invalid_replies = 0
+
+    def understood(reply):
+        # One unreadable answer is skipped; repeated ones are reported without stopping the observer.
+        nonlocal invalid_replies
+        notice = alert_message(json_reply(reply))
+        if notice is MISSING:
+            invalid_replies += 1
+            if invalid_replies == invalid_reply_notice:
+                emit('retry', 'invalid_reply')
+            return None
+        if invalid_replies >= invalid_reply_notice:
+            emit('state', 'ready')
+        invalid_replies = 0
+        return notice
 
     def check_live(session):
         while not done.is_set():
@@ -424,7 +466,7 @@ def reason(model, language, suffix, narrative, work, done, errors, remote, histo
                 if notice is MISSING or (notice is None and scene.priority == 2):
                     reply = request(session, model.explain, scene.images, system + ' ' + SINGLE_FORMAT,
                                     scene_prompt(scene, language, memory))
-                    notice = parse_alert(reply, validate=remote)
+                    notice = understood(reply)
                 if notice:
                     now = scene.images[-1][0]['time_ms']
                     if alerts.new(notice, now):
@@ -432,7 +474,7 @@ def reason(model, language, suffix, narrative, work, done, errors, remote, histo
                         emit('alert', now, notice)
         except CaptureEnded:
             continue
-        except (RuntimeError, ValueError, KeyError, IndexError, TypeError, OSError, URLError) as error:
+        except Exception as error:  # Any other failure must stop and report instead of ending the thread silently.
             errors.put(error)
             done.set()
             return
@@ -594,8 +636,8 @@ def main():
     except HTTPError as error:
         emit('error', f'The local visual engine reported HTTP {error.code}.')
         return 1
-    except (RuntimeError, OSError, URLError, ValueError, KeyError, TypeError, IndexError) as error:
-        emit('error', str(error)[:220])
+    except Exception as error:  # The app only learns about a failure from this line.
+        emit('error', (str(error) or type(error).__name__)[:220])
         return 1
     emit('state', 'stopped')
     return 0

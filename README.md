@@ -157,7 +157,7 @@ El observador local usa los pesos Qwen3‑VL 2B Instruct GGUF y llama.cpp para V
 | `src/vision/` | Detección de cambios y movimiento, OCR y memoria local. |
 | `src/integrations/` | Observador de IA, proveedores, MCP y comunicación local. |
 | `src/cli/` | Entrada del ejecutable de consola. |
-| `tests/` | Pruebas de idioma, avisos y comunicación MCP. |
+| `tests/` | Pruebas de idioma, avisos, cronología, teclado, lectura y comunicación MCP. |
 | `assets/` | Logotipo original en PNG transparente e icono de Windows en varios tamaños. |
 
 El logotipo se creó con el generador de imágenes integrado. El archivo ICO usa la misma imagen ajustada a los tamaños de Windows.
@@ -213,7 +213,7 @@ En `session_end`, `frames_processed` incluye el fotograma inicial de referencia.
 
 ## Alcance de esta etapa
 
-El seguimiento describe regiones de **cambio visual**. Dos regiones cercanas pueden fusionarse y una región deja de generar actividad si permanece estática. Un destello que cae por debajo del umbral de su bloque puede pasar desapercibido. La tasa de procesamiento depende de la GPU, de la lectura síncrona del recuento y de que el consumidor lea la salida. Un cambio de modo invalida la sesión de DXGI y el motor intenta reabrir el mismo monitor. Si Windows deja de dar acceso al escritorio, el proceso reporta el error.
+El seguimiento describe regiones de **cambio visual**. Dos regiones cercanas pueden fusionarse y una región deja de generar actividad si permanece estática. Un destello que cae por debajo del umbral de su bloque puede pasar desapercibido. La tasa de procesamiento depende de la GPU, de la lectura síncrona del recuento y de que el consumidor lea la salida. Un cambio de modo invalida la sesión de DXGI y el motor intenta reabrir el mismo monitor. Si Windows deja de dar acceso al escritorio durante la observación, por ejemplo con la pantalla de bloqueo o un aviso de UAC, la observación se pausa con un único `source_disconnected` y se reanuda cuando vuelve el acceso. Con la salida redirigida a otro proceso, la consola se detiene cuando ese proceso deja de leer.
 
 La lectura analiza regiones de hasta 896 × 448 píxeles con un límite de ocho recortes por segundo. El texto muy pequeño, las zonas que cambian demasiado y los avisos sin texto pueden pasar desapercibidos. La categoría «Posible error» sirve como pista para revisar el texto detectado. La memoria identifica secuencias de conexión por frases reconocidas y muestra el texto como evidencia. Su resumen se limita al intervalo seleccionado y se actualiza con cada consulta.
 

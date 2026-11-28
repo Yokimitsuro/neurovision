@@ -21,6 +21,8 @@ using winrt::Windows::Graphics::Imaging::SoftwareBitmap;
 using winrt::Windows::Media::Ocr::OcrEngine;
 using winrt::Windows::Storage::Streams::Buffer;
 
+constexpr int failure_limit = 8;
+
 bool contains_word(std::wstring_view text, std::wstring_view word) {
     for (auto pos = text.find(word); pos != text.npos; pos = text.find(word, pos + word.size())) {
         const auto end = pos + word.size();
@@ -164,6 +166,7 @@ void RegionReader::run() {
         on_status_(true, engine.RecognizerLanguage().DisplayName().c_str());
         ready_ = true;
         std::deque<std::pair<std::uint64_t, std::wstring>> recent;
+        int failures = 0;
         while (true) {
             RegionPixels sample;
             {
@@ -175,7 +178,17 @@ void RegionReader::run() {
                 sample = std::move(queue_.front());
                 queue_.pop_front();
             }
-            auto text = recognize(engine, sample);
+            std::wstring text;
+            try {
+                text = recognize(engine, sample);
+                failures = 0;
+            } catch (const winrt::hresult_error&) {
+                // One rejected crop must not end reading for the session; a persistent failure still does.
+                if (++failures < failure_limit) {
+                    continue;
+                }
+                throw;
+            }
             if (text.empty() || std::ranges::find(recent, std::pair{sample.request.id, text}) != recent.end()) {
                 continue;
             }
