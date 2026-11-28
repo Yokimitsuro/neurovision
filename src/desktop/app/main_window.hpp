@@ -3,6 +3,7 @@
 #include "desktop/model/session_record.hpp"
 #include "desktop/services/assistant_controller.hpp"
 #include "desktop/services/capture_session.hpp"
+#include "desktop/services/listening.hpp"
 #include "desktop/services/notifications.hpp"
 #include "desktop/services/sharing.hpp"
 #include "desktop/services/update_queue.hpp"
@@ -80,6 +81,11 @@ private:
     void refresh_alerts() const;
     void render_alerts() const;
 
+    // Listening to the system audio.
+    void toggle_listening();
+    void start_listening(Milliseconds origin);
+    void refresh_listening() const;
+
     // Sharing and status.
     void toggle_events();
     void toggle_images();
@@ -115,6 +121,7 @@ private:
     SessionRecord record_;
     Sharing sharing_;
     AssistantController assistant_{queue_};
+    Listening listening_{queue_};
     CaptureSession capture_{queue_, sharing_.images_wanted(), assistant_.watching(), sharing_.images().focus().port()};
     Notifications notifications_;
     ULONGLONG last_snapshot_ = 0;

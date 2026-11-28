@@ -283,6 +283,7 @@ void MainWindow::command(int id, int code, HWND control) {
         case test_connection_id: return test_connection();
         case share_events_id: return toggle_events();
         case share_images_id: return toggle_images();
+        case listen_audio_id: return toggle_listening();
         default: return;
         }
     }
@@ -336,6 +337,7 @@ void MainWindow::start_session(CaptureChoice choice) {
     memory_.clear();
     capture_.start(std::move(choice), sources_.reads_text(), excluded);
     sharing_.images().begin(capture_.session_id());
+    start_listening(0);
     timeline_.render(record_.rows());
     render_alerts();
     if (sources_.alerts_on()) start_assistant();
@@ -347,6 +349,8 @@ void MainWindow::stop_capture() {
     if (!capture_.running() || capture_.stopping()) return;
     capture_.stop();
     stop_assistant();
+    listening_.stop();
+    refresh_listening();
     refresh_status();
     publish_snapshot(true);
     sources_.enable_start(false);
@@ -355,6 +359,8 @@ void MainWindow::stop_capture() {
 void MainWindow::finish_capture() {
     capture_.finished();
     stop_assistant();
+    listening_.stop();
+    refresh_listening();
     render_alerts();
     sharing_.images().finish();
     SetWindowDisplayAffinity(window_, WDA_NONE);
@@ -374,6 +380,12 @@ void MainWindow::drain_updates() {
         } else if (const auto* test = std::get_if<ConnectionTestUpdate>(&item)) {
             assistant_.receive_test(*test);
             refresh_alerts();
+        } else if (const auto* hearing = std::get_if<HearingUpdate>(&item)) {
+            if (auto speech = listening_.receive(*hearing)) {
+                record_.apply(std::move(*speech));
+                timeline_changed = true;
+            }
+            refresh_listening();
         } else if (std::holds_alternative<CaptureFinished>(item)) {
             finish_capture();  // The worker released its devices, so joining cannot stall the window.
             status_changed = true;
@@ -404,9 +416,10 @@ void MainWindow::drain_updates() {
 bool MainWindow::apply_capture_update(SessionUpdate& update) {
     if (const auto* source = std::get_if<SourceInfo>(&update)) {
         if (capture_.source_arrived(*source)) {
-            // A hidden window is back: its images and the AI start a new session.
+            // A hidden window is back: its images, the AI and listening start a new session.
             sharing_.images().begin(capture_.session_id());
             if (sources_.alerts_on()) start_assistant();
+            start_listening(record_.time());
         }
         return true;
     }
@@ -415,6 +428,8 @@ bool MainWindow::apply_capture_update(SessionUpdate& update) {
         if (capture_.source_lost(*lost)) {
             sharing_.images().finish();
             stop_assistant();
+            listening_.stop();
+            refresh_listening();
             render_alerts();
         } else {
             assistant_.clear_frames();
@@ -536,15 +551,45 @@ void MainWindow::toggle_images() {
     refresh_status();
 }
 
+// ---- Listening -------------------------------------------------------------------------------
+
+void MainWindow::toggle_listening() {
+    listening_.want(connections_.listening_checked());
+    if (!listening_.wanted()) {
+        listening_.stop();
+    } else if (capture_.running() && !capture_.stopping() && !capture_.paused()) {
+        start_listening(record_.time());
+    }
+    refresh_listening();
+    publish_snapshot(true);
+}
+
+// Video files are analyzed without playing them, so there is nothing of theirs to hear.
+void MainWindow::start_listening(Milliseconds origin) {
+    if (capture_.video()) {
+        listening_.stop();
+    } else {
+        listening_.start(capture_.session_id(), origin);
+    }
+    refresh_listening();
+}
+
+void MainWindow::refresh_listening() const {
+    const bool video = listening_.wanted() && capture_.running() && capture_.video();
+    connections_.show_listening(video ? Text::hearing_video : listening_.status());
+}
+
 // Publishes the session snapshot to MCP clients and to the AI observer, at most every 250 ms unless forced.
 void MainWindow::publish_snapshot(bool force) {
     const auto now = GetTickCount64();
     if ((!sharing_.events_on() && !assistant_.reads_snapshots()) || (!force && now - last_snapshot_ < snapshot_interval_ms)) {
         return;
     }
+    const auto speech = record_.recent_speech();
     const auto snapshot = feed_snapshot(capture_.feed_state(), capture_.session_id(), record_.time(), capture_.source(),
                                         capture_.stats().value_or(SessionStats{}), capture_.reader(),
-                                        record_.recent_activity(), record_.review(SessionRecord::shared_window_ms));
+                                        record_.recent_activity(), record_.review(SessionRecord::shared_window_ms),
+                                        listening_.state(), speech);
     sharing_.publish(snapshot);
     assistant_.publish(snapshot);
     last_snapshot_ = now;

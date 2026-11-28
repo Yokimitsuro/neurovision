@@ -56,6 +56,17 @@ int main() {
     const auto ordered = record.recent_activity();
     ok &= check(ordered.size() == 2 && ordered[0].activity.id == 2 && ordered[1].activity.id == 1,
                 "Shared activity must end with the most recently seen change, even one that started first");
+    record.apply(Speech{0, 5300, 6100, L"es", L"Hola"});
+    record.apply(Speech{0, 6200, 6900, L"es", L"Adiós"});
+    const auto heard = record.recent_speech();
+    ok &= check(heard.size() == 2 && heard[0].id == 1 && heard[1].id == 2 && record.time() == 6900,
+                "Speech keeps its order, gets ids and moves the session time");
+    ok &= check(record.rows().contains(speech_row_tag | 2) && !record.rows().at(speech_row_tag | 2).marker() &&
+                    record.rows().at(speech_row_tag | 2).event.activity.first_seen == 6200,
+                "Speech becomes its own timeline row, not a visual marker");
+    const auto shared = record.recent_activity();
+    ok &= check(std::ranges::none_of(shared, [](const Event& event) { return event.activity.id & camera_row_tag; }),
+                "Speech rows are not shared as visual activity");
 
     record.clear();
     ok &= check(record.rows().empty() && record.time() == 0 && record.review(1000).evidence.empty(),

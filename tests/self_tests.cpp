@@ -1,5 +1,6 @@
 // Self-tests for the capture and vision core. They run under CTest and are kept out of the shipped CLI.
 #include "session/session.hpp"
+#include "audio/system_audio.hpp"
 #include "vision/keyframes.hpp"
 #include "vision/temporal.hpp"
 #include "integrations/json_text.hpp"
@@ -116,12 +117,23 @@ void self_test_feed(std::string_view identifier = {}) {
     memory.remember(CameraMark{1, 2800, 125, -20, 84, 2900});
     memory.remember(SceneMark{1, SceneKind::dark, 3200, 3850});
     const std::array events{Event{Phase::ended, 1200, Activity{1, region, region, 1000, 1100, 1000, 2}}};
+    // An audio ring that has wrapped: sample N holds N % 1000, so a reader can check order and position.
+    AudioFeed audio(suffix);
+    expect(audio.enable(), "Unable to open the audio test feed");
+    audio.begin(1, 2000);
+    std::vector<std::int16_t> samples(AudioFeed::capacity + 500);
+    for (std::size_t index = 0; index < samples.size(); ++index) {
+        samples[index] = static_cast<std::int16_t>(index % 1000);
+    }
+    audio.write(std::span(samples).first(AudioFeed::capacity));
+    audio.write(std::span(samples).subspan(AudioFeed::capacity));
+    const std::array heard{Speech{0, 4100, 4900, L"es", L"La descarga ha terminado"}};
     const SourcePlace place{synthetic_screen};
     feed.publish(feed_snapshot("observing", 1, 5000,
                                SourceInfo{0, synthetic_width, synthetic_height, DXGI_MODE_ROTATION_IDENTITY,
                                           SourceKind::monitor, 0, place},
                                SessionStats{5000, 16, 0, 1, false}, ReaderStatus{true, L"Test"}, events,
-                               memory.review(5000, 5000)));
+                               memory.review(5000, 5000), HearingState::listening, heard));
     std::cout << "Synthetic feed ready\n" << std::flush;
 
     // Until an empty line, answer focus requests from the synthetic source. Each "flip" line switches the
@@ -534,6 +546,29 @@ void self_test_structure() {
     std::cout << "Window structure self-test passed.\n";
 }
 
+// Prints the loudness of the system audio every half second for `seconds`, never its content, to check
+// loopback capture by hand while something plays.
+void measure_loopback(unsigned seconds) {
+    std::mutex lock;
+    double energy = 0;
+    std::size_t count = 0;
+    SystemAudio audio([&](std::span<const std::int16_t> samples) {
+        const std::lock_guard guard(lock);
+        for (const auto sample : samples) {
+            energy += static_cast<double>(sample) * sample;
+        }
+        count += samples.size();
+    });
+    for (unsigned half = 0; half < seconds * 2; ++half) {
+        Sleep(500);
+        const std::lock_guard guard(lock);
+        const auto level = count ? 10 * std::log10(energy / count / (32768.0 * 32768.0) + 1e-12) : -120.0;
+        std::cout << (half + 1) * 500 << " ms  " << count << " samples  " << static_cast<int>(level) << " dBFS\n" << std::flush;
+        energy = 0;
+        count = 0;
+    }
+}
+
 void self_test_keyframes() {
     KeyframePicker picker;
     CameraImage dark, light;
@@ -568,7 +603,9 @@ void print_layout() {
     mapping("focus", FeedKind::focus);
     std::cout << ',';
     mapping("memory", FeedKind::memory);
-    std::cout << ",\"frames\":" << shared_frame_limit << ",\"details\":" << shared_detail_limit
+    std::cout << ',';
+    mapping("audio", FeedKind::audio);
+    std::cout << ",\"audio_capacity\":" << AudioFeed::capacity << ",\"frames\":" << shared_frame_limit << ",\"details\":" << shared_detail_limit
               << ",\"width\":" << visual_frame_max_width << ",\"height\":" << visual_frame_max_height
               << ",\"focus_edge\":" << focus_max_edge << ",\"focus_pixels\":" << focus_max_pixels << "}\n";
 }
@@ -596,6 +633,8 @@ int main(int argc, char** argv) {
             self_test_keyframes();
         } else if (mode == "--structure" && argc == 2) {
             self_test_structure();
+        } else if (mode == "--loopback" && argc == 3) {
+            measure_loopback(static_cast<unsigned>(std::stoul(argv[2])));
         } else {
             std::cerr << "Usage: neurovision_selftest --gpu | --memory | --feed [ID] | --camera | --scenes | --reader"
                          " | --keyframes | --structure | --layout\n";

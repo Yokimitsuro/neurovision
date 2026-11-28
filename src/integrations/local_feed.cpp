@@ -73,6 +73,8 @@ constexpr std::size_t focus_request_size = 8 + 4 * 4 + 2;           // id, regio
 // id, time, region, image size, rotation, source size, source rectangle on the desktop, source window.
 constexpr std::size_t focus_header_size = 8 + 8 + 4 * 4 + 2 * 5 + 4 * 4 + 8;
 constexpr std::size_t memory_header_size = 8 + 4;                     // session, keyframe count.
+constexpr std::size_t audio_header_size = 8 + 4 + 4 + 8 + 8;          // session, rate, capacity, written, origin.
+constexpr std::uint32_t audio_sample_rate = 16000;
 constexpr std::size_t keyframe_header_size = 8 + 8 + 2 + 2 + 2 + 4;    // sequence, time, size, rotation, length.
 
 PSECURITY_DESCRIPTOR private_descriptor() {
@@ -192,9 +194,9 @@ void LocalFeed::publish(std::string_view payload) {
     });
 }
 
-void LocalFeed::publish(std::size_t size, const std::function<void(char*)>& write) {
+bool LocalFeed::publish(std::size_t size, const std::function<void(char*)>& write) {
     if (!enabled() || size > names(kind_).size - sizeof(Header)) {
-        return;
+        return false;
     }
     // A new image follows within 70 ms, so a busy reader only costs one visual frame. The event snapshot is
     // republished only when it changes, so it waits briefly instead of leaving readers a stale state. A focus
@@ -204,7 +206,7 @@ void LocalFeed::publish(std::size_t size, const std::function<void(char*)>& writ
                            kind_ == FeedKind::focus ? 60 : 20;
     const auto locked = WaitForSingleObject(mutex_, patience);
     if (locked != WAIT_OBJECT_0 && locked != WAIT_ABANDONED) {
-        return;
+        return false;
     }
     auto& header = *static_cast<Header*>(view_);
     header.marker = magic;
@@ -212,6 +214,47 @@ void LocalFeed::publish(std::size_t size, const std::function<void(char*)>& writ
     write(static_cast<char*>(view_) + sizeof(Header));
     InterlockedExchange(&header.active, 1);
     ReleaseMutex(mutex_);
+    return true;
+}
+
+void AudioFeed::begin(std::uint64_t session_id, Milliseconds origin) {
+    session_id_ = session_id;
+    origin_ = origin;
+    written_ = 0;
+    pending_.clear();
+    write({});
+}
+
+void AudioFeed::write(std::span<const std::int16_t> samples) {
+    if (!enabled()) {
+        return;
+    }
+    pending_.insert(pending_.end(), samples.begin(), samples.end());
+    if (pending_.size() > capacity) {
+        // Only the newest minute fits; the rest counts as written so later samples keep their time.
+        written_ += pending_.size() - capacity;
+        pending_.erase(pending_.begin(), pending_.end() - capacity);
+    }
+    const bool published = feed_.publish(audio_header_size + capacity * sizeof(std::int16_t), [&](char* target) {
+        auto* ring = target + audio_header_size;
+        std::size_t position = written_ % capacity;
+        for (std::size_t done = 0; done < pending_.size();) {
+            const auto count = std::min<std::size_t>(pending_.size() - done, capacity - position);
+            std::memcpy(ring + position * sizeof(std::int16_t), pending_.data() + done, count * sizeof(std::int16_t));
+            done += count;
+            position = (position + count) % capacity;
+        }
+        written_ += pending_.size();
+        Writer header(target);
+        header.number(session_id_);
+        header.number(static_cast<std::uint32_t>(audio_sample_rate));
+        header.number(capacity);
+        header.number(written_);
+        header.number(origin_);
+    });
+    if (published) {
+        pending_.clear();
+    }
 }
 
 std::optional<std::string> LocalFeed::read() const {
@@ -492,7 +535,7 @@ void VisualFeed::publish() {
 std::string feed_snapshot(std::string_view state, std::uint64_t session_id, Milliseconds time,
                           const std::optional<SourceInfo>& source, const SessionStats& stats,
                           const std::optional<ReaderStatus>& reader, std::span<const Event> events,
-                          const MemoryReport& report) {
+                          const MemoryReport& report, HearingState hearing, std::span<const Speech> speech) {
     std::ostringstream output;
     output << "{\"schema_version\":1,\"available\":true,\"state\":\"" << state << "\",\"session_id\":" << session_id
            << ",\"session_time_ms\":" << time << ",\"frames_processed\":" << stats.frames
@@ -579,7 +622,19 @@ std::string feed_snapshot(std::string_view state, std::uint64_t session_id, Mill
         output << '}';
         comma = true;
     }
-    const bool truncated = events.size() > 100 || evidence.size() > 64 || sequences.size() > 8 || marks.size() > 32 || scenes.size() > 32;
+    output << "],\"hearing\":\"" << hearing_state_name(hearing) << "\",\"speech\":[";
+    comma = false;
+    for (const auto& words : speech.last(std::min<std::size_t>(speech.size(), 40))) {
+        output << (comma ? "," : "") << "{\"speech_id\":" << words.id << ",\"start_ms\":" << words.start
+               << ",\"end_ms\":" << words.end << ",\"language\":";
+        write_json_text(output, words.language);
+        output << ",\"text\":";
+        write_json_text(output, std::wstring_view(words.text).substr(0, 600));
+        output << '}';
+        comma = true;
+    }
+    const bool truncated = events.size() > 100 || evidence.size() > 64 || sequences.size() > 8 || marks.size() > 32 ||
+                           scenes.size() > 32 || speech.size() > 40;
     output << "],\"truncated\":" << (truncated ? "true" : "false") << '}';
     return output.str();
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio/speech.hpp"
 #include "integrations/assistant_process.hpp"
 #include "session/session.hpp"
 
@@ -27,7 +28,13 @@ struct ConnectionTestUpdate {
     AssistantMessage message;
 };
 
-using WindowUpdate = std::variant<SessionUpdate, CaptureFailed, CaptureFinished, AssistantUpdate, ConnectionTestUpdate>;
+struct HearingUpdate {
+    std::uint64_t generation;  // Messages from a listener that was stopped since are ignored.
+    HearingMessage message;
+};
+
+using WindowUpdate = std::variant<SessionUpdate, CaptureFailed, CaptureFinished, AssistantUpdate, ConnectionTestUpdate,
+                                  HearingUpdate>;
 
 // Carries updates from worker threads to the window, which drains it on its timer.
 class UpdateQueue {

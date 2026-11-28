@@ -58,7 +58,7 @@ void accept(std::string_view line, const AssistantProcess::Sink& sink) {
     }
 }
 
-void read_messages(HANDLE input, const AssistantProcess::Sink& sink) {
+void read_lines(HANDLE input, const PythonHelper::LineSink& on_line, const PythonHelper::ExitSink& on_exit) {
     std::array<char, 4096> bytes;
     DWORD size;
     std::string pending;
@@ -70,7 +70,7 @@ void read_messages(HANDLE input, const AssistantProcess::Sink& sink) {
             if (!line.empty() && line.back() == '\r') {
                 line.remove_suffix(1);
             }
-            accept(line, sink);
+            on_line(line);
             start = end + 1;
         }
         pending.erase(0, start);
@@ -78,7 +78,7 @@ void read_messages(HANDLE input, const AssistantProcess::Sink& sink) {
             pending.clear();
         }
     }
-    sink({AssistantSignal::stopped, 0, {}});
+    on_exit();
 }
 
 const char* provider_name(AssistantProvider provider) {
@@ -148,13 +148,14 @@ std::wstring private_feed_identifier() {
     return result;
 }
 
-AssistantProcess::~AssistantProcess() { stop(); }
+std::filesystem::path application_folder() { return program_path().parent_path(); }
 
-AssistantStart AssistantProcess::start(const std::wstring& identifier, const wchar_t* language,
-                                       const AssistantSettings& settings, Sink sink) {
+PythonHelper::~PythonHelper() { stop(); }
+
+AssistantStart PythonHelper::start(const std::filesystem::path& script, const std::wstring& arguments, std::string input,
+                                   LineSink on_line, ExitSink on_exit) {
     stop();
-    const auto root = program_path().parent_path();
-    const auto script = root / L"cli" / L"neurovision_ai.py";
+    const auto root = application_folder();
     std::error_code missing;
     if (!std::filesystem::is_regular_file(script, missing)) {
         return AssistantStart::missing_script;
@@ -202,10 +203,8 @@ AssistantStart AssistantProcess::start(const std::wstring& identifier, const wch
     startup.hStdOutput = child_output.get();
     startup.hStdError = child_null.get();
     PROCESS_INFORMATION child{};
-    auto args = L"\"" + python + L"\" -I -B \"" + script.native() + L"\" --language " + language + L" --config-stdin";
-    if (!identifier.empty()) args += L" --private " + identifier;
-    if (settings.test_connection) args += L" --test-connection";
-    if (!CreateProcessW(python.c_str(), args.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
+    auto command = L"\"" + python + L"\" -I -B \"" + script.native() + L"\" " + arguments;
+    if (!CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
                         nullptr, root.c_str(), &startup, &child)) {
         return AssistantStart::failed;
     }
@@ -216,6 +215,40 @@ AssistantStart AssistantProcess::start(const std::wstring& identifier, const wch
     }
     child_output.reset();
     child_input.reset();
+    job_ = job.release();
+    reader_ = std::jthread([pipe = std::move(output), line = std::move(on_line), exit = std::move(on_exit)] {
+        read_lines(pipe.get(), line, exit);
+    });
+    // The input can exceed the pipe buffer, so the caller never waits for Python to start reading it.
+    // Closing the job ends the child, which breaks the pipe and releases this writer.
+    writer_ = std::jthread([pipe = std::move(configuration), input = std::move(input)]() mutable {
+        DWORD count = 0;
+        if (!input.empty()) {
+            WriteFile(pipe.get(), input.data(), static_cast<DWORD>(input.size()), &count, nullptr);
+            SecureZeroMemory(input.data(), input.size());
+        }
+    });
+    return AssistantStart::started;
+}
+
+void PythonHelper::stop() {
+    if (job_) {
+        CloseHandle(job_);
+        job_ = nullptr;
+    }
+    if (writer_.joinable()) {
+        writer_.join();
+    }
+    if (reader_.joinable()) {
+        reader_.join();
+    }
+}
+
+AssistantStart AssistantProcess::start(const std::wstring& identifier, const wchar_t* language,
+                                       const AssistantSettings& settings, Sink sink) {
+    auto arguments = std::wstring(L"--language ") + language + L" --config-stdin";
+    if (!identifier.empty()) arguments += L" --private " + identifier;
+    if (settings.test_connection) arguments += L" --test-connection";
     std::ostringstream json;
     json << "{\"provider\":\"" << provider_name(settings.provider)
          << "\",\"narrative\":" << std::boolalpha << settings.narrative << ",\"endpoint\":";
@@ -233,29 +266,11 @@ AssistantStart AssistantProcess::start(const std::wstring& identifier, const wch
         json << ']';
     }
     json << "]}\n";
-    job_ = job.release();
-    reader_ = std::jthread([pipe = std::move(output), deliver = std::move(sink)] { read_messages(pipe.get(), deliver); });
-    // The configuration can exceed the pipe buffer, so the window never waits for Python to start reading it.
-    // Closing the job ends the child, which breaks the pipe and releases this writer.
-    writer_ = std::jthread([pipe = std::move(configuration), input = std::move(json).str()]() mutable {
-        DWORD count = 0;
-        WriteFile(pipe.get(), input.data(), static_cast<DWORD>(input.size()), &count, nullptr);
-        SecureZeroMemory(input.data(), input.size());
-    });
-    return AssistantStart::started;
-}
-
-void AssistantProcess::stop() {
-    if (job_) {
-        CloseHandle(job_);
-        job_ = nullptr;
-    }
-    if (writer_.joinable()) {
-        writer_.join();
-    }
-    if (reader_.joinable()) {
-        reader_.join();
-    }
+    // The configuration holds the API key; the helper wipes its copy once it is written.
+    auto input = std::move(json).str();
+    return helper_.start(application_folder() / L"cli" / L"neurovision_ai.py", arguments, std::move(input),
+                         [sink](std::string_view line) { accept(line, sink); },
+                         [sink] { sink({AssistantSignal::stopped, 0, {}}); });
 }
 
 }  // namespace neurovision

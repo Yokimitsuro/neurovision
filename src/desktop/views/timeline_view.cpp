@@ -111,7 +111,8 @@ void TimelineView::render(const TimelineRows& rows) {
     const bool markers_only = Button_GetCheck(marks_filter_) == BST_CHECKED;
     std::vector<std::uint64_t> next;
     for (auto row = rows.rbegin(); row != rows.rend(); ++row) {
-        if ((!text_only || !row->second.readings.empty()) && (!markers_only || row->second.marker())) {
+        const bool has_text = !row->second.readings.empty() || row->second.speech;
+        if ((!text_only || has_text) && (!markers_only || row->second.marker())) {
             next.push_back(row->first);
         }
     }
@@ -156,6 +157,12 @@ std::wstring TimelineView::details(const Row& row) const {
         return session_time(mark.time) + L"   ·   " + t_(kind_label(mark.kind)) + L"\r\n" + scene_summary(t_, mark) +
                L"\r\n\r\n" + t_(Text::scene_detail);
     }
+    if (row.speech) {
+        const auto& words = *row.speech;
+        return session_time(words.start) + L"  →  " + session_time(words.end) + L"   ·   " + t_(Text::speech_kind) +
+               (words.language.empty() ? L"" : L"   ·   " + words.language) + L"\r\n" + words.text + L"\r\n\r\n" +
+               t_(Text::speech_detail);
+    }
     const auto& activity = row.event.activity;
     const auto& area = activity.latest;
     auto text = session_time(activity.first_seen) + L"  →  " + session_time(activity.last_seen) + L"   |   " +
@@ -180,11 +187,13 @@ std::wstring TimelineView::cell(const Row& row, int column) const {
     if (column == kind_column) {
         if (row.camera) return t_(kind_label(*row.camera));
         if (row.scene) return t_(kind_label(row.scene->kind));
+        if (row.speech) return t_(Text::speech_kind);
         if (reading) return t_(kind_label(reading->kind));
         return t_(row.event.phase == Phase::updated ? Text::active_change : Text::visual_change);
     }
     if (row.camera) return camera_summary(t_, *row.camera);
     if (row.scene) return scene_summary(t_, *row.scene);
+    if (row.speech) return preview(row.speech->text);
     return reading ? preview(reading->text) : std::wstring{};
 }
 
@@ -218,7 +227,7 @@ LRESULT TimelineView::notify(NMHDR& notification, const TimelineRows& rows) {
             index < visible_.size()) {
             const auto row = rows.find(visible_[index]);
             const auto* reading = row == rows.end() ? nullptr : row->second.preferred();
-            if (row != rows.end() && row->second.marker()) {
+            if (row != rows.end() && (row->second.marker() || row->second.speech)) {
                 draw.clrText = teal;
             } else if (reading) {
                 draw.clrText = reading->kind == ReadingKind::possible_error ? error_text :

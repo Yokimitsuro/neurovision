@@ -15,6 +15,7 @@ if not __debug__:
 
 SERVER = Path(__file__).resolve().parents[1] / 'src' / 'integrations' / 'neurovision_mcp.py'
 sys.path.insert(0, str(SERVER.parent))
+import neurovision_ear
 import neurovision_mcp
 from neurovision_mcp import read_details, visual_tip
 
@@ -146,6 +147,32 @@ def pointer_memory_and_reading():
     assert replies[9]["error"]["code"] == -32602
 
 
+def hearing():
+    """Speech in the shared snapshot, a wait for it, and the audio ring the hearing helper reads."""
+    replies = calls(
+        call(1, "neurovision_status"),
+        call(2, "neurovision_recent", {"seconds": 5}),
+        call(3, "neurovision_wait", {"until": "speech", "text": "DESCARGA", "lookback_seconds": 2, "timeout_seconds": 2}),
+        call(4, "neurovision_wait", {"until": "speech", "text": "nada", "lookback_seconds": 2, "timeout_seconds": 1}),
+        call(5, "neurovision_wait", {"until": "change", "text": "x"}),
+    )
+    assert replies[1]["result"]["structuredContent"]["hearing"] == "listening"
+    heard, = replies[2]["result"]["structuredContent"]["speech"]
+    assert (heard["start_ms"], heard["end_ms"], heard["language"]) == (4100, 4900, "es"), heard
+    matched = replies[3]["result"]["structuredContent"]
+    assert matched["matched"] and matched["trigger"]["speech"]["text"] == "La descarga ha terminado", matched
+    assert not replies[4]["result"]["structuredContent"]["matched"]
+    assert replies[5]["error"]["code"] == -32602
+
+    ring = neurovision_ear.AudioRing(neurovision_ear.AUDIO_MAPPING + "." + IDENTIFIER)
+    session, origin, first, samples = ring.read()
+    # The ring wrapped once by 500 samples, so it starts at sample 500 and keeps the newest minute in order.
+    assert (session, origin, first, len(samples)) == (1, 2000, 500, 16000 * 60)
+    assert all(value == (first + index) % 1000 for index, value in enumerate(samples[:2000]))
+    assert all(value == (first + index) % 1000 for index, value in enumerate(samples[-2000:], len(samples) - 2000))
+    assert ring.read()[3] == neurovision_ear.array.array("h"), "A second read must only return new samples"
+
+
 def watch_pixels(publisher):
     """With a region, change and quiet compare the region's own pixels through focus requests."""
     region = [100, 50, 300, 150]
@@ -215,6 +242,8 @@ def layout_matches():
         neurovision_mcp.FOCUS_REQUEST_MAPPING, neurovision_mcp.FOCUS_REQUEST_SIZE)
     assert (layout["focus"]["name"], layout["focus"]["size"]) == (neurovision_mcp.FOCUS_MAPPING, neurovision_mcp.FOCUS_SIZE)
     assert (layout["memory"]["name"], layout["memory"]["size"]) == (neurovision_mcp.MEMORY_MAPPING, neurovision_mcp.MEMORY_SIZE)
+    assert (layout["audio"]["name"], layout["audio"]["size"]) == (neurovision_ear.AUDIO_MAPPING, neurovision_ear.AUDIO_SIZE)
+    assert neurovision_ear.AUDIO_HEADER.size + layout["audio_capacity"] * 2 <= neurovision_ear.AUDIO_SIZE - neurovision_mcp.HEADER.size
     assert (layout["frames"], layout["details"], layout["width"], layout["height"]) == (
         neurovision_mcp.MAX_FRAMES, neurovision_mcp.MAX_DETAILS, neurovision_mcp.MAX_WIDTH, neurovision_mcp.MAX_HEIGHT)
     assert (layout["focus_edge"], layout["focus_pixels"]) == (neurovision_mcp.FOCUS_MAX_EDGE, neurovision_mcp.FOCUS_MAX_PIXELS)
@@ -288,6 +317,7 @@ def main():
         assert json.loads(standalone)["session_id"] == current["session_id"]
         focus_and_wait()
         pointer_memory_and_reading()
+        hearing()
         watch_pixels(process)
     finally:
         _, errors = process.communicate(input="\n", timeout=5)

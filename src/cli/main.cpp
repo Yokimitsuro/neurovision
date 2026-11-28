@@ -1,6 +1,9 @@
 #include "session/session.hpp"
+#include "audio/speech.hpp"
+#include "audio/system_audio.hpp"
 #include "capture/camera_capture.hpp"
 #include "vision/temporal.hpp"
+#include "integrations/assistant_process.hpp"
 #include "integrations/json_text.hpp"
 #include "integrations/local_feed.hpp"
 #include "integrations/ui_structure.hpp"
@@ -169,6 +172,62 @@ void open_visual_feed(VisualFeed& feed, bool share) {
     }
 }
 
+// With --listen, transcribes the system audio while the session runs: the audio goes into a private ring
+// that neurovision_ear.py, next to this executable, reads with whisper.cpp. Speech is printed as NDJSON.
+class ConsoleListener {
+public:
+    ConsoleListener(bool wanted, std::mutex& output) : output_(output) {
+        if (!wanted) return;
+        const auto identifier = private_feed_identifier();
+        feed_.emplace(L"." + identifier);
+        if (identifier.empty() || !feed_->enable()) {
+            throw std::runtime_error("Unable to share the audio with the hearing helper");
+        }
+        feed_->begin(GetTickCount64(), 0);
+        audio_ = std::make_unique<SystemAudio>([feed = &*feed_](std::span<const std::int16_t> samples) { feed->write(samples); });
+        const auto folder = application_folder();
+        const auto arguments = L"--private " + identifier + L" --engine-root \"" +
+                               (folder.parent_path() / L"hearing-engine").native() + L"\"";
+        const auto started = helper_.start(folder / L"neurovision_ear.py", arguments, {},
+            [this](std::string_view line) { print(line); }, [] {});
+        if (started == AssistantStart::missing_python) {
+            throw std::runtime_error("Listening needs Python 3");
+        }
+        if (started != AssistantStart::started) {
+            throw std::runtime_error("Unable to start neurovision_ear.py next to this executable");
+        }
+    }
+
+    ~ConsoleListener() {
+        helper_.stop();
+        audio_.reset();
+    }
+
+private:
+    void print(std::string_view line) {
+        const auto message = parse_hearing_line(line);
+        if (!message) return;
+        const std::lock_guard lock(output_);
+        if (const auto& speech = message->speech) {
+            std::cout << "{\"type\":\"speech\",\"start_ms\":" << speech->start << ",\"end_ms\":" << speech->end
+                      << ",\"language\":";
+            write_json_text(std::cout, speech->language);
+            std::cout << ",\"text\":";
+            write_json_text(std::cout, speech->text);
+            std::cout << "}\n" << std::flush;
+        } else {
+            std::cout << "{\"type\":\"hearing\",\"state\":\"" << hearing_state_name(message->state) << "\",\"problem\":";
+            write_json_text(std::cout, message->problem);
+            std::cout << "}\n" << std::flush;
+        }
+    }
+
+    std::mutex& output_;
+    std::optional<AudioFeed> feed_;
+    std::unique_ptr<SystemAudio> audio_;
+    PythonHelper helper_;
+};
+
 // Reduced frames, focus answers and keyframes go to MCP clients only with --share-visual; a closed feed takes
 // no requests.
 VisualSharing visual_sharing(VisualFeed& feed, bool share) {
@@ -188,7 +247,7 @@ bool share_image(VisualFeed& feed, SessionUpdate& update) {
     return false;
 }
 
-void watch(std::size_t monitor_index, Milliseconds duration, bool use_reader, bool share) {
+void watch(std::size_t monitor_index, Milliseconds duration, bool use_reader, bool share, bool listen) {
     const auto available = monitors();
     if (monitor_index >= available.size()) {
         throw std::invalid_argument("Monitor unavailable. Run --list to find an attached monitor.");
@@ -199,6 +258,7 @@ void watch(std::size_t monitor_index, Milliseconds duration, bool use_reader, bo
     std::mutex output;
     VisualFeed feed;
     open_visual_feed(feed, share);
+    const ConsoleListener listener(listen, output);
     observe_monitor(available[monitor_index], use_reader, duration, should_stop,
                     [&](SessionUpdate update) {
         const std::lock_guard lock(output);
@@ -215,6 +275,7 @@ struct LiveOptions {
     unsigned seconds = 0;
     bool ocr = false;
     bool share = false;
+    bool listen = false;
 };
 
 std::wstring wide_argument(int index) {
@@ -235,6 +296,7 @@ void watch_live(const LiveOptions& options, Observe&& observe) {
     std::mutex output;
     VisualFeed feed;
     open_visual_feed(feed, options.share);
+    const ConsoleListener listener(options.listen, output);
     const auto deadline = GetTickCount64() + static_cast<ULONGLONG>(options.seconds) * 1000;
     const auto stop = [&] { return should_stop() || (options.seconds && GetTickCount64() >= deadline); };
     observe(stop, [&](SessionUpdate update) {
@@ -414,6 +476,8 @@ int main(int argc, char** argv) {
                     options.ocr = true;
                 } else if (option == "--share-visual" && !options.share) {
                     options.share = true;
+                } else if (option == "--listen" && !options.listen) {
+                    options.listen = true;
                 } else if (option == "--seconds" && !options.seconds && index + 1 < argc) {
                     options.seconds = number(argv[++index]);
                     if (!options.seconds) {
@@ -441,7 +505,7 @@ int main(int argc, char** argv) {
             const auto options = live_options();
             const auto duration = options.seconds ? static_cast<Milliseconds>(options.seconds) * 1000
                                                   : std::numeric_limits<Milliseconds>::max();
-            watch(number(argv[2]), duration, options.ocr, options.share);
+            watch(number(argv[2]), duration, options.ocr, options.share, options.listen);
             return 0;
         }
         if (mode == "--window" && argc >= 3) {
@@ -466,6 +530,7 @@ int main(int argc, char** argv) {
         }
         std::cout << "Usage: neurovision --list | --list-windows | --list-cameras\n"
                      "       --monitor INDEX | --window TITLE_TEXT | --camera INDEX  [--seconds N] [--ocr] [--share-visual]\n"
+                     "                                                            [--listen]\n"
                      "       --video PATH [--ocr] [--fast] [--share-visual]\n"
                      "       --read-pixels WIDTH HEIGHT < RGB_PIXELS\n"
                      "       --ui-structure LEFT TOP RIGHT BOTTOM [--window HANDLE] [--max COUNT]\n";

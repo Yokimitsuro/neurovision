@@ -23,6 +23,7 @@ enum ControlId {
     provider_id,
     connections_id,
     test_connection_id,
+    listen_audio_id,
 };
 
 }  // namespace neurovision::desktop

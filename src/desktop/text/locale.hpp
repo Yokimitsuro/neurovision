@@ -41,6 +41,8 @@ enum class Text {
     test_connection, test_running, test_passed, test_failed, observer_vision_failed, observer_auth_failed,
     system_language_option, observer_missing_python, observer_missing_script,
     observer_missing_engine, observer_engine_exited, observer_engine_timeout, capture_error_code,
+    speech_kind, speech_detail, listen_audio, listen_hint, hearing_loading, hearing_on, hearing_video,
+    hearing_missing_engine, hearing_missing_python, hearing_failed,
     count,
 };
 

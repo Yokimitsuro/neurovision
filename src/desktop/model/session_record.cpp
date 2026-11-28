@@ -54,16 +54,41 @@ bool SessionRecord::apply(const SessionUpdate& update) {
     return false;
 }
 
+void SessionRecord::apply(Speech speech) {
+    speech.id = next_speech_++;
+    advance(speech.end);
+    const auto key = speech_row_tag | speech.id;
+    const Activity activity{key, {}, {}, speech.start, speech.end, speech.end, 1};
+    rows_.insert_or_assign(key, Row{Event{Phase::ended, speech.end, activity}, {}, {}, {}, speech});
+    trim_timeline(rows_);
+    speech_.push_back(std::move(speech));
+    while (!speech_.empty() && speech_.front().end < time_ - shared_window_ms) {
+        speech_.pop_front();
+    }
+}
+
+std::vector<Speech> SessionRecord::recent_speech() const {
+    std::vector<Speech> heard;
+    for (const auto& words : speech_) {
+        if (words.end >= time_ - shared_window_ms) {
+            heard.push_back(words);
+        }
+    }
+    return heard;
+}
+
 void SessionRecord::clear() {
     rows_.clear();
     memory_.clear();
+    speech_.clear();
+    next_speech_ = 1;
     time_ = 0;
 }
 
 std::vector<Event> SessionRecord::recent_activity() const {
     std::vector<Event> events;
     for (const auto& [id, row] : rows_) {
-        if (!row.marker() && row.event.activity.last_seen >= time_ - shared_window_ms) {
+        if (!row.marker() && !row.speech && row.event.activity.last_seen >= time_ - shared_window_ms) {
             events.push_back(row.event);
         }
     }

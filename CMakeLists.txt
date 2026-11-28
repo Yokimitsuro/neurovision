@@ -9,11 +9,14 @@ endif()
 enable_language(RC)
 
 add_library(neurovision_core STATIC
+    src/audio/speech.cpp
+    src/audio/system_audio.cpp
     src/capture/camera_capture.cpp
     src/capture/scoped_capture.cpp
     src/capture/video_file.cpp
     src/capture/visual_frame.cpp
     src/capture/windows_gpu.cpp
+    src/integrations/assistant_process.cpp
     src/integrations/jpeg_image.cpp
     src/integrations/local_feed.cpp
     src/integrations/ui_structure.cpp
@@ -45,6 +48,7 @@ add_executable(neurovision_ui WIN32
     src/desktop/resources/resources.rc
     src/desktop/services/assistant_controller.cpp
     src/desktop/services/capture_session.cpp
+    src/desktop/services/listening.cpp
     src/desktop/services/notifications.cpp
     src/desktop/services/sharing.cpp
     src/desktop/services/update_queue.cpp
@@ -62,7 +66,6 @@ add_executable(neurovision_ui WIN32
     src/desktop/views/source_panel.cpp
     src/desktop/views/timeline_view.cpp
     src/desktop/views/view_tabs.cpp
-    src/integrations/assistant_process.cpp
 )
 target_link_libraries(neurovision_ui PRIVATE neurovision_core comctl32 comdlg32 shell32 dwmapi)
 target_include_directories(neurovision_ui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/assets")
@@ -84,6 +87,7 @@ install(TARGETS neurovision RUNTIME DESTINATION cli COMPONENT cli)
 install(FILES
     src/integrations/neurovision_mcp.py
     src/integrations/neurovision_ai.py
+    src/integrations/neurovision_ear.py
     src/integrations/observer_backends.py
     DESTINATION cli COMPONENT cli
 )
@@ -110,7 +114,7 @@ add_test(NAME session_record COMMAND session_record_test)
 add_executable(read_only_text_test tests/read_only_text.cpp)
 target_link_libraries(read_only_text_test PRIVATE neurovision_core comctl32)
 add_test(NAME read_only_text COMMAND read_only_text_test)
-add_executable(python_search_test tests/python_search.cpp src/integrations/assistant_process.cpp)
+add_executable(python_search_test tests/python_search.cpp)
 target_link_libraries(python_search_test PRIVATE neurovision_core)
 add_test(NAME python_search COMMAND python_search_test)
 find_package(Python3 QUIET COMPONENTS Interpreter)
@@ -119,4 +123,5 @@ if(Python3_FOUND)
                                     "$<TARGET_FILE:neurovision_selftest>")
     set_tests_properties(local_mcp PROPERTIES TIMEOUT 60)
     add_test(NAME assistant_gate COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_assistant.py")
+    add_test(NAME hearing COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ear.py")
 endif()

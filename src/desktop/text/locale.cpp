@@ -183,6 +183,16 @@ constexpr std::array<Translation, static_cast<std::size_t>(Text::count)> strings
     {Text::observer_engine_exited, {L"El motor visual local se cerró. Comprueba la memoria de la GPU.", L"The local vision engine closed. Check the available GPU memory.", L"Le moteur visuel local s’est fermé. Vérifiez la mémoire GPU disponible."}},
     {Text::observer_engine_timeout, {L"El motor visual local tardó demasiado en arrancar.", L"The local vision engine took too long to start.", L"Le moteur visuel local a mis trop de temps à démarrer."}},
     {Text::capture_error_code, {L"Error de captura", L"Capture error", L"Erreur de capture"}},
+    {Text::speech_kind, {L"Voz", L"Speech", L"Parole"}},
+    {Text::speech_detail, {L"Transcrito en este equipo con Whisper a partir del audio del sistema. Puede contener errores.", L"Transcribed on this computer with Whisper from the system audio. It may contain mistakes.", L"Transcrit sur cet ordinateur avec Whisper à partir du son du système. Peut contenir des erreurs."}},
+    {Text::listen_audio, {L"Escuchar el audio del sistema", L"Listen to system audio", L"Écouter le son du système"}},
+    {Text::listen_hint, {L"Transcribe en este equipo lo que se oye y lo añade a la línea de tiempo, a MCP y a los avisos.", L"Transcribes what plays on this computer, locally, into the timeline, MCP and AI alerts.", L"Transcrit localement ce qui est joué et l’ajoute à la chronologie, à MCP et aux alertes."}},
+    {Text::hearing_loading, {L"Cargando el reconocimiento de voz…", L"Loading speech recognition…", L"Chargement de la reconnaissance vocale…"}},
+    {Text::hearing_on, {L"Escuchando el audio del sistema", L"Listening to system audio", L"Écoute du son du système"}},
+    {Text::hearing_video, {L"Los archivos de vídeo no se escuchan; solo el audio que suena en el sistema.", L"Video files are not heard; only audio playing on the system is.", L"Les fichiers vidéo ne sont pas écoutés ; seul le son du système l’est."}},
+    {Text::hearing_missing_engine, {L"Falta el motor de voz: pon whisper-server.exe y ggml-base.bin en hearing-engine.", L"The speech engine is missing: put whisper-server.exe and ggml-base.bin in hearing-engine.", L"Moteur vocal absent : placez whisper-server.exe et ggml-base.bin dans hearing-engine."}},
+    {Text::hearing_missing_python, {L"La escucha necesita Python 3.", L"Listening needs Python 3.", L"L’écoute nécessite Python 3."}},
+    {Text::hearing_failed, {L"El reconocimiento de voz se detuvo.", L"Speech recognition stopped.", L"La reconnaissance vocale s’est arrêtée."}},
 }};
 
 // Rows are looked up by position, so each one names its key and must follow the order of Text.

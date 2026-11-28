@@ -152,6 +152,26 @@ NeuroVision keeps a visual memory of each session while **Share live image via M
 
 `neurovision_structure` lists what Windows UI Automation reports in the watched window or screen area: buttons, fields, links, menus, lists and other elements with their names, values, whether they are enabled or focused, and their regions in source pixels. It gives exact names and positions without guessing from pixels. Password fields never include their value. With a window source it describes that window; with a monitor or screen area, the topmost windows over the area. Some apps expose few elements, and cameras and video files have none.
 
+## Listening to the system audio
+
+Turn on **Listen to system audio** under **Advanced connections** to transcribe what your computer plays, such as a video, a call or a game, on this computer. NeuroVision captures the default playback device, finds stretches that sound like speech and sends each one to a local whisper.cpp server. Nothing leaves the computer and no audio files are written.
+
+- The **Timeline** shows what was said as **Speech** rows; **Text only** includes them.
+- `neurovision_recent` returns it in `speech`, with start and end times and the detected language, and `neurovision_status` reports `hearing`: `off`, `loading`, `listening` or `failed`.
+- `neurovision_wait` with `until: "speech"` returns when words are heard; add `text` to wait for particular words.
+- With the **Local · Qwen** provider, automatic alerts receive recent speech as context.
+
+The language is detected for each stretch. Words appear a second or two after they are spoken. The base model makes mistakes, more so with music or several voices at once; NeuroVision drops what Whisper marks as probably not speech and sound labels such as [Music]. Video files that NeuroVision analyzes are not heard, because they are not played; only audio playing on the system is. The console listens too: `cli\neurovision.exe --monitor 0 --listen` prints `speech` records.
+
+The hearing engine is not part of the repository. Put these files in a `hearing-engine` folder next to `NeuroVision.exe`:
+
+| File | Where it comes from | Put it in |
+| --- | --- | --- |
+| `whisper-server.exe` and the DLLs of `whisper-bin-x64.zip` | [whisper.cpp release b5454](https://github.com/ggml-org/whisper.cpp/releases/tag/b5454) (8.9 MB, SHA-256 `6ba69e34…6ccb`) | `hearing-engine\runtime` |
+| `ggml-base.bin`, the multilingual base model | [ggerganov/whisper.cpp on Hugging Face](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base.bin) (148 MB, SHA-256 `60ed5bc3…2efe`) | `hearing-engine\models` |
+
+Listening also needs Python 3, like the observer.
+
 ## Automatic alerts from the AI of your choice
 
 1. Choose the source to watch and open **AI alerts**.
@@ -203,10 +223,11 @@ The local observer uses the Qwen3‑VL 2B Instruct GGUF weights and llama.cpp fo
 | `src/desktop/model/` | Session data (timeline rows and text memory), tested without a window. |
 | `src/desktop/ui/` | Shared Win32 building blocks: style, DPI scaling, fonts, control creation and drawing. |
 | `src/desktop/text/`, `dialogs/`, `resources/` | Translations and preferences, source pickers and the icon. |
+| `src/audio/` | System audio capture and the speech it carries. |
 | `src/capture/` | Screen, window, video and camera capture. |
 | `src/session/` | Coordinates capture, analysis and publishing for each session. |
 | `src/vision/` | Change and motion detection, OCR and local memory. |
-| `src/integrations/` | AI observer, providers, MCP and local communication. |
+| `src/integrations/` | AI observer, hearing helper, providers, MCP, local communication, reading and window structure. |
 | `src/cli/` | Console executable entry point. |
 | `tests/` | Tests for languages, alerts, timeline, keyboard handling, reading and MCP communication. |
 | `assets/` | Logo as a transparent PNG and a Windows icon in several sizes. |
