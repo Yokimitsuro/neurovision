@@ -20,13 +20,18 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= size)) {
         return;
     }
-    const float2 center = (id.xy + 0.5) / size;
-    const float2 step = 0.25 / size;
-    float3 rgb = source.SampleLevel(linearClamp, center + float2(-step.x, -step.y), 0).rgb;
-    rgb += source.SampleLevel(linearClamp, center + float2(step.x, -step.y), 0).rgb;
-    rgb += source.SampleLevel(linearClamp, center + float2(-step.x, step.y), 0).rgb;
-    rgb += source.SampleLevel(linearClamp, center + float2(step.x, step.y), 0).rgb;
-    outputFrame[id.xy] = float4(rgb * 0.25, 1.0);
+    uint2 sourceSize;
+    source.GetDimensions(sourceSize.x, sourceSize.y);
+    // Each bilinear tap averages two source pixels per axis, so taps two pixels apart cover the whole area
+    // that this output pixel represents. A few taps near its center would alias thin text and lines.
+    const uint2 taps = clamp((sourceSize + size * 2 - 1) / (size * 2), 1, 16);
+    float3 rgb = 0;
+    for (uint y = 0; y < taps.y; ++y) {
+        for (uint x = 0; x < taps.x; ++x) {
+            rgb += source.SampleLevel(linearClamp, (id.xy + (float2(x, y) + 0.5) / taps) / size, 0).rgb;
+        }
+    }
+    outputFrame[id.xy] = float4(rgb / (taps.x * taps.y), 1.0);
 }
 )hlsl";
 
@@ -193,12 +198,17 @@ void VisualSampler::resize(int source_width, int source_height) {
 }
 
 VisualFrame VisualSampler::sample(const TextureDelta& source, Milliseconds time, DXGI_MODE_ROTATION rotation) {
+    return sample(source.latest_view(), source.width(), source.height(), time, rotation);
+}
+
+VisualFrame VisualSampler::sample(ID3D11ShaderResourceView* source, int width, int height, Milliseconds time,
+                                  DXGI_MODE_ROTATION rotation) {
     if (!shader_) {
         initialize();
     }
-    resize(source.width(), source.height());
+    resize(width, height);
     auto& context = gpu_.context;
-    auto* view = source.latest_view();
+    auto* view = source;
     auto* output = output_view_.Get();
     auto* sampler = sampler_.Get();
     context->CSSetShader(shader_.Get(), nullptr, 0);

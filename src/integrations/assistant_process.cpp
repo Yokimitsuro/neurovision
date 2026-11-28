@@ -81,7 +81,44 @@ void read_messages(HANDLE input, const AssistantProcess::Sink& sink) {
     sink({AssistantSignal::stopped, 0, {}});
 }
 
+bool store_alias_folder(std::wstring folder) {
+    while (!folder.empty() && (folder.back() == L'\\' || folder.back() == L'/')) {
+        folder.pop_back();
+    }
+    CharLowerBuffW(folder.data(), static_cast<DWORD>(folder.size()));
+    return folder.ends_with(L"\\microsoft\\windowsapps");
+}
+
 }  // namespace
+
+std::wstring find_python(const std::filesystem::path& application, std::wstring_view search_path) {
+    // The current folder must never supply the interpreter that receives API keys, and the Store alias
+    // only opens the Microsoft Store, so neither is searched.
+    std::vector<std::wstring> folders{application.native()};
+    while (!search_path.empty()) {
+        const auto separator = search_path.find(L';');
+        auto folder = search_path.substr(0, separator);
+        search_path = separator == search_path.npos ? std::wstring_view{} : search_path.substr(separator + 1);
+        if (folder.size() >= 2 && folder.front() == L'"' && folder.back() == L'"') {
+            folder = folder.substr(1, folder.size() - 2);
+        }
+        if (!folder.empty()) {
+            folders.emplace_back(folder);
+        }
+    }
+    for (const auto& folder : folders) {
+        const std::filesystem::path directory(folder);
+        if (!directory.is_absolute() || store_alias_folder(folder)) {
+            continue;
+        }
+        const auto candidate = directory / L"python.exe";
+        std::error_code error;
+        if (std::filesystem::is_regular_file(candidate, error)) {
+            return candidate.native();
+        }
+    }
+    return {};
+}
 
 std::wstring private_feed_identifier() {
     GUID id{};
@@ -103,46 +140,49 @@ std::wstring private_feed_identifier() {
 
 AssistantProcess::~AssistantProcess() { stop(); }
 
-bool AssistantProcess::start(const std::wstring& identifier, const wchar_t* language, const AssistantSettings& settings, Sink sink) {
+AssistantStart AssistantProcess::start(const std::wstring& identifier, const wchar_t* language,
+                                       const AssistantSettings& settings, Sink sink) {
     stop();
     const auto root = program_path().parent_path();
     const auto script = root / L"cli" / L"neurovision_ai.py";
-    if (!std::filesystem::is_regular_file(script)) {
-        return false;
+    std::error_code missing;
+    if (!std::filesystem::is_regular_file(script, missing)) {
+        return AssistantStart::missing_script;
     }
-    std::wstring python(32768, L'\0');
-    const auto length = SearchPathW(nullptr, L"python.exe", nullptr, static_cast<DWORD>(python.size()), python.data(), nullptr);
-    if (!length || length >= python.size()) {
-        return false;
+    std::wstring search_path(GetEnvironmentVariableW(L"PATH", nullptr, 0), L'\0');
+    search_path.resize(search_path.empty() ? 0 :
+                       GetEnvironmentVariableW(L"PATH", search_path.data(), static_cast<DWORD>(search_path.size())));
+    const auto python = find_python(root, search_path);
+    if (python.empty()) {
+        return AssistantStart::missing_python;
     }
-    python.resize(length);
     Handle job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
-        return false;
+        return AssistantStart::failed;
     }
 
     SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
     HANDLE read = nullptr, write = nullptr;
     if (!CreatePipe(&read, &write, &inherit, 0)) {
-        return false;
+        return AssistantStart::failed;
     }
     Handle output(read, CloseHandle), child_output(write, CloseHandle);
     if (!SetHandleInformation(output.get(), HANDLE_FLAG_INHERIT, 0)) {
-        return false;
+        return AssistantStart::failed;
     }
     if (!CreatePipe(&read, &write, &inherit, 0)) {
-        return false;
+        return AssistantStart::failed;
     }
     Handle child_input(read, CloseHandle), configuration(write, CloseHandle);
     if (!SetHandleInformation(configuration.get(), HANDLE_FLAG_INHERIT, 0)) {
-        return false;
+        return AssistantStart::failed;
     }
     const auto null = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                   &inherit, OPEN_EXISTING, 0, nullptr);
     if (null == INVALID_HANDLE_VALUE) {
-        return false;
+        return AssistantStart::failed;
     }
     Handle child_null(null, CloseHandle);
     STARTUPINFOW startup{};
@@ -157,12 +197,12 @@ bool AssistantProcess::start(const std::wstring& identifier, const wchar_t* lang
     if (settings.test_connection) args += L" --test-connection";
     if (!CreateProcessW(python.c_str(), args.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
                         nullptr, root.c_str(), &startup, &child)) {
-        return false;
+        return AssistantStart::failed;
     }
     Handle process(child.hProcess, CloseHandle), thread(child.hThread, CloseHandle);
     if (!AssignProcessToJobObject(job.get(), process.get()) || ResumeThread(thread.get()) == static_cast<DWORD>(-1)) {
         TerminateProcess(process.get(), 1);
-        return false;
+        return AssistantStart::failed;
     }
     child_output.reset();
     child_input.reset();
@@ -184,22 +224,25 @@ bool AssistantProcess::start(const std::wstring& identifier, const wchar_t* lang
         json << ']';
     }
     json << "]}\n";
-    const auto input = std::move(json).str();
-    DWORD count = 0;
-    const auto size = static_cast<DWORD>(input.size());
-    if (!WriteFile(configuration.get(), input.data(), size, &count, nullptr) || count != size) {
-        return false;
-    }
-    configuration.reset();
     job_ = job.release();
     reader_ = std::jthread([pipe = std::move(output), deliver = std::move(sink)] { read_messages(pipe.get(), deliver); });
-    return true;
+    // The configuration can exceed the pipe buffer, so the window never waits for Python to start reading it.
+    // Closing the job ends the child, which breaks the pipe and releases this writer.
+    writer_ = std::jthread([pipe = std::move(configuration), input = std::move(json).str()]() mutable {
+        DWORD count = 0;
+        WriteFile(pipe.get(), input.data(), static_cast<DWORD>(input.size()), &count, nullptr);
+        SecureZeroMemory(input.data(), input.size());
+    });
+    return AssistantStart::started;
 }
 
 void AssistantProcess::stop() {
     if (job_) {
         CloseHandle(job_);
         job_ = nullptr;
+    }
+    if (writer_.joinable()) {
+        writer_.join();
     }
     if (reader_.joinable()) {
         reader_.join();

@@ -1,5 +1,6 @@
 #include "capture/video_file.hpp"
 
+#include <d3d11_4.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <propvarutil.h>
@@ -38,11 +39,19 @@ VideoFile::VideoFile(const Gpu& gpu, const std::filesystem::path& path) : frames
     if (!std::filesystem::is_regular_file(path, error)) {
         check(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), "Open local video file");
     }
-    ComPtr<IMFAttributes> attributes;
-    check(MFCreateAttributes(&attributes, 1), "Create video reader configuration");
-    check(attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE), "Enable video color conversion");
-    check(MFCreateSourceReaderFromURL(path.c_str(), attributes.Get(), &reader_), "Open local video file");
-    frames_.configure(*reader_.Get());
+    ComPtr<ID3D11VideoDevice> decoder;
+    if (SUCCEEDED(gpu.device.As(&decoder))) {
+        try {
+            open(gpu, path, true);
+        } catch (const GraphicsError&) {
+            // Some codecs or drivers cannot decode into textures; the software decoder still reads the file.
+            reader_.Reset();
+            devices_.Reset();
+        }
+    }
+    if (!reader_) {
+        open(gpu, path, false);
+    }
 
     PROPVARIANT duration;
     PropVariantInit(&duration);
@@ -53,14 +62,37 @@ VideoFile::VideoFile(const Gpu& gpu, const std::filesystem::path& path) : frames
     PropVariantClear(&duration);
 }
 
-void VideoFrames::configure(IMFSourceReader& reader) {
+void VideoFile::open(const Gpu& gpu, const std::filesystem::path& path, bool hardware) {
+    ComPtr<IMFAttributes> attributes;
+    check(MFCreateAttributes(&attributes, 3), "Create video reader configuration");
+    if (hardware) {
+        // Media Foundation decodes on its own threads with this device, so its context must be serialized.
+        ComPtr<ID3D11Multithread> multithread;
+        check(gpu.context.As(&multithread), "Protect the video device");
+        multithread->SetMultithreadProtected(TRUE);
+        UINT token = 0;
+        check(MFCreateDXGIDeviceManager(&token, &devices_), "Create video device manager");
+        check(devices_->ResetDevice(gpu.device.Get(), token), "Share the video device");
+        check(attributes->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, devices_.Get()), "Use the GPU video decoder");
+        check(attributes->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE), "Convert video on the GPU");
+        check(attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE), "Allow hardware video decoders");
+    } else {
+        check(attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE), "Enable video color conversion");
+    }
+    check(MFCreateSourceReaderFromURL(path.c_str(), attributes.Get(), &reader_), "Open local video file");
+    frames_.configure(*reader_.Get(), hardware);
+}
+
+void VideoFrames::configure(IMFSourceReader& reader, bool gpu_output) {
     check(reader.SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE), "Deselect media streams");
     check(reader.SetStreamSelection(video_stream, TRUE), "Select video stream");
     ComPtr<IMFMediaType> format;
     check(MFCreateMediaType(&format), "Create decoded media type");
     check(format->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), "Select video media type");
-    check(format->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32), "Select RGB32 output");
+    // ARGB32 maps to the BGRA textures used everywhere else; RGB32 would leave an undefined alpha channel.
+    check(format->SetGUID(MF_MT_SUBTYPE, gpu_output ? MFVideoFormat_ARGB32 : MFVideoFormat_RGB32), "Select RGB output");
     check(reader.SetCurrentMediaType(video_stream, nullptr, format.Get()), "Select video decoder");
+    gpu_output_ = gpu_output;
     update_format(reader);
 }
 
@@ -71,7 +103,7 @@ void VideoFrames::update_format(IMFSourceReader& reader) {
     check(MFGetAttributeSize(format.Get(), MF_MT_FRAME_SIZE, &width, &height), "Get video dimensions");
     GUID subtype{};
     check(format->GetGUID(MF_MT_SUBTYPE, &subtype), "Get decoded pixel format");
-    if (subtype != MFVideoFormat_RGB32 || width == 0 || height == 0 ||
+    if (subtype != (gpu_output_ ? MFVideoFormat_ARGB32 : MFVideoFormat_RGB32) || width == 0 || height == 0 ||
         width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
         throw GraphicsError("Unsupported decoded video format", MF_E_INVALIDMEDIATYPE);
     }
@@ -92,8 +124,35 @@ void VideoFrames::update_format(IMFSourceReader& reader) {
     description.MipLevels = description.ArraySize = description.SampleDesc.Count = 1;
     description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     description.Usage = D3D11_USAGE_DEFAULT;
+    description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     check(gpu_.device->CreateTexture2D(&description, nullptr, texture_.ReleaseAndGetAddressOf()), "Create video texture");
+    check(gpu_.device->CreateShaderResourceView(texture_.Get(), nullptr, view_.ReleaseAndGetAddressOf()),
+          "Create video texture view");
     new_format_ = true;
+}
+
+std::optional<CameraImage> VideoFrames::copy_surface(IMFMediaBuffer* buffer, Milliseconds time) {
+    ComPtr<IMFDXGIBuffer> surface;
+    if (!gpu_output_ || FAILED(buffer->QueryInterface(IID_PPV_ARGS(&surface)))) {
+        return std::nullopt;
+    }
+    ComPtr<ID3D11Texture2D> decoded;
+    UINT slice = 0;
+    check(surface->GetResource(IID_PPV_ARGS(&decoded)), "Get decoded video texture");
+    check(surface->GetSubresourceIndex(&slice), "Get decoded video slice");
+    D3D11_TEXTURE2D_DESC description{};
+    decoded->GetDesc(&description);
+    if (description.Format != DXGI_FORMAT_B8G8R8A8_UNORM || description.Width < width_ || description.Height < height_) {
+        return std::nullopt;  // Read the pixels through the CPU instead.
+    }
+    const D3D11_BOX frame{0, 0, 0, width_, height_, 1};
+    gpu_.context->CopySubresourceRegion(texture_.Get(), 0, 0, 0, 0, decoded.Get(), slice, &frame);
+    // Camera and scene detection need a small grayscale view; reduce on the GPU and read back only that.
+    if (!sampler_) {
+        sampler_.emplace(gpu_);
+    }
+    return camera_image(sampler_->sample(view_.Get(), static_cast<int>(width_), static_cast<int>(height_), time,
+                                         DXGI_MODE_ROTATION_IDENTITY));
 }
 
 CameraImage VideoFrames::upload(const BYTE* top, LONG stride) {
@@ -144,11 +203,16 @@ std::optional<VideoFrame> VideoFrames::decode(IMFSourceReader& reader, DWORD fla
         update_format(reader);
     }
     if (!sample) return {};
-    ComPtr<IMFMediaBuffer> buffer;
-    check(sample->ConvertToContiguousBuffer(&buffer), "Get decoded pixels");
-    const auto image = copy_frame(buffer.Get());
     const auto time = std::max<Milliseconds>(0, timestamp / ticks_per_ms);
-    return VideoFrame{texture_, image, time, std::exchange(new_format_, false)};
+    ComPtr<IMFMediaBuffer> buffer;
+    check(sample->GetBufferByIndex(0, &buffer), "Get decoded pixels");
+    auto image = copy_surface(buffer.Get(), time);
+    if (!image) {
+        ComPtr<IMFMediaBuffer> pixels;
+        check(sample->ConvertToContiguousBuffer(&pixels), "Get decoded pixels");
+        image = copy_frame(pixels.Get());
+    }
+    return VideoFrame{texture_, *image, time, std::exchange(new_format_, false)};
 }
 
 std::optional<VideoFrame> VideoFile::next() {

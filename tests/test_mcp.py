@@ -9,7 +9,7 @@ import uuid
 
 SERVER = Path(__file__).resolve().parents[1] / 'src' / 'integrations' / 'neurovision_mcp.py'
 sys.path.insert(0, str(SERVER.parent))
-from neurovision_mcp import read_detail, read_details
+from neurovision_mcp import read_detail, read_details, visual_tip
 
 IDENTIFIER = uuid.uuid4().hex
 
@@ -30,6 +30,23 @@ def exchange(requests):
     return {item["id"]: item for item in map(json.loads, completed.stdout.splitlines())}
 
 
+def survives_malformed_input():
+    lines = [
+        b"\n",
+        b"{not json\n",
+        b"[" * 200000 + b"\n",
+        b'{"jsonrpc":"2.0","id":' + b"9" * 5000 + b',"method":"ping"}\n',
+        b'{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}\n',
+        b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}\n',
+        b'{"jsonrpc":"2.0","id":2,"method":"ping"}\n',
+    ]
+    completed = subprocess.run(server_command(), input=b"".join(lines), capture_output=True, check=True, timeout=10)
+    replies = [json.loads(line) for line in completed.stdout.decode("utf-8").splitlines()]
+    # Invalid JSON, extreme nesting and an oversized number are parse errors; the blank line is ignored.
+    assert [reply.get("error", {}).get("code") for reply in replies[:3]] == [-32700] * 3, replies[:3]
+    assert replies[3]["id"] == "\ud800" and replies[-1] == {"jsonrpc": "2.0", "id": 2, "result": {}}, replies[3:]
+
+
 def status():
     responses = exchange([
         {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
@@ -46,6 +63,7 @@ def status():
 
 
 def main():
+    survives_malformed_input()
     assert not status()["available"], "The private test feed must start closed"
     process = subprocess.Popen([sys.argv[1], "--self-test-feed", IDENTIFIER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, encoding="utf-8")
@@ -87,6 +105,7 @@ def main():
         assert [frame["time_ms"] for frame in visual["structuredContent"]["frames"]] == [2600, 2700]
         assert len(images) == 2 and images[0] != images[1]
         assert all(image.startswith(b"\x89PNG\r\n\x1a\n") for image in images)
+        assert visual_tip("." + IDENTIFIER) == (current["session_id"], True, 2)
         detail_session, history = read_details("." + IDENTIFIER)
         (sequence, detail, brief), (next_sequence, replacement, next_brief) = history
         assert detail_session == current["session_id"] and sequence == 1

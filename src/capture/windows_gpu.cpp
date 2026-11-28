@@ -97,11 +97,11 @@ std::vector<Monitor> monitors() {
     return result;
 }
 
-Gpu::Gpu(IDXGIAdapter1* adapter) {
+Gpu::Gpu(IDXGIAdapter1* adapter, bool video) {
     constexpr D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
     const auto driver = adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE;
-    check(D3D11CreateDevice(adapter, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                            levels, 1, D3D11_SDK_VERSION, &device, nullptr, &context),
+    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | (video ? D3D11_CREATE_DEVICE_VIDEO_SUPPORT : 0);
+    check(D3D11CreateDevice(adapter, driver, nullptr, flags, levels, 1, D3D11_SDK_VERSION, &device, nullptr, &context),
           "D3D11CreateDevice");
 }
 

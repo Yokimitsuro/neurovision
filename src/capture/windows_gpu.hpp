@@ -32,7 +32,8 @@ struct Monitor {
 std::vector<Monitor> monitors();
 
 struct Gpu {
-    explicit Gpu(IDXGIAdapter1* adapter = nullptr);
+    // `video` adds the decoder support that Media Foundation needs to decode straight into GPU textures.
+    explicit Gpu(IDXGIAdapter1* adapter = nullptr, bool video = false);
 
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;

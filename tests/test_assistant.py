@@ -86,6 +86,7 @@ batch = [image(0), *(image(t, alert=True) for t in (70, 135, 205)),
 for sequence, (metadata, _) in enumerate(batch, 1):
     metadata['sequence'] = sequence
 with patch('neurovision_ai.read_visual', side_effect=[(8, True, batch), (8, False, [])]), \
+        patch('neurovision_ai.visual_tip', return_value=None), \
         patch('neurovision_ai.read_details', return_value=None), patch('neurovision_ai.time.sleep'):
     observe('.fixture', False, True, pending, Event())
 first, second = pending.take(2, timeout=0)
@@ -125,7 +126,7 @@ def receive(kind, timestamp, message):
         done.set()
 
 
-with patch('neurovision_ai.read_visual', return_value=(8, True, [])), patch('neurovision_ai.emit', receive):
+with patch('neurovision_ai.visual_tip', return_value=(8, True, 0)), patch('neurovision_ai.emit', receive):
     reason(IncompleteObserver(), 'es', '.fixture', False, pending, done, errors, False,
            [(50, 'Error previo de sincronización.')])
 assert errors.empty()
@@ -230,7 +231,7 @@ def record(kind, *values):
         done.set()
 
 
-with patch('neurovision_ai.read_visual', return_value=(9, True, [])), patch('neurovision_ai.emit', record):
+with patch('neurovision_ai.visual_tip', return_value=(9, True, 0)), patch('neurovision_ai.emit', record):
     reason(model, 'es', '.fixture', False, pending, done, errors, False)
 assert errors.empty()
 assert signals == [('retry', 'invalid_reply'), ('state', 'ready'), ('alert', 400, 'Se abrió un diálogo.')], signals
@@ -239,7 +240,7 @@ assert signals == [('retry', 'invalid_reply'), ('state', 'ready'), ('alert', 400
 broken = type('Broken', (), {'explain': lambda self, *args: (_ for _ in ()).throw(IncompleteRead(b''))})()
 done, errors = Event(), Queue()
 pending.put(Scene(9, [image(500)], []))
-with patch('neurovision_ai.read_visual', return_value=(9, True, [])), patch('neurovision_ai.emit', record):
+with patch('neurovision_ai.visual_tip', return_value=(9, True, 0)), patch('neurovision_ai.emit', record):
     reason(broken, 'es', '.fixture', False, pending, done, errors, False)
 assert done.is_set() and isinstance(errors.get_nowait(), IncompleteRead)
 

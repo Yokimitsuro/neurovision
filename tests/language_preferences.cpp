@@ -24,7 +24,15 @@ int main() {
     const bool invalid_ignored = !read_language_preference(path);
     DeleteFileW(filename);
 
-    if (defaults && override_saved && system_restored && invalid_ignored) return 0;
+    // A writable folder keeps the file beside the program; a folder that cannot be written uses the profile.
+    const auto writable = std::filesystem::path(folder);
+    const auto missing = writable / (L"neurovision-missing-" + std::to_wstring(GetCurrentProcessId()));
+    wchar_t local[MAX_PATH]{};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    const bool beside = preferences_path_for(writable) == writable / L"NeuroVision.ini";
+    const bool profile = preferences_path_for(missing) == std::filesystem::path(local) / L"NeuroVision" / L"NeuroVision.ini";
+
+    if (defaults && override_saved && system_restored && invalid_ignored && beside && profile) return 0;
     std::cerr << "System language or manual preference did not resolve correctly.\n";
     return 1;
 }

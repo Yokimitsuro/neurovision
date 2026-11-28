@@ -33,6 +33,8 @@ enum class View { timeline, memory, assistant, connections };
 inline constexpr UINT tray_message = WM_APP + 42;
 inline constexpr UINT_PTR update_timer_id = 1;
 inline constexpr UINT update_interval_ms = 100;
+inline constexpr UINT_PTR close_timer_id = 2;
+inline constexpr UINT close_timeout_ms = 10000;
 
 struct Row {
     Event event;
@@ -60,10 +62,11 @@ public:
 
 private:
     struct CaptureError { HRESULT code; };
+    struct ObserverExited {};
     struct AssistantUpdate { std::uint64_t generation; AssistantMessage message; };
     struct ConnectionUpdate { std::uint64_t generation; AssistantMessage message; };
     enum class CaptureState { idle, preparing, observing, reconnecting, stopping, failed };
-    using UiUpdate = std::variant<SessionUpdate, CaptureError, AssistantUpdate, ConnectionUpdate>;
+    using UiUpdate = std::variant<SessionUpdate, CaptureError, ObserverExited, AssistantUpdate, ConnectionUpdate>;
     using CaptureChoice = std::variant<Monitor, std::filesystem::path, ScopedTarget, CameraDevice>;
 
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
@@ -97,7 +100,11 @@ private:
     void render_connection_test();
     std::wstring provider_error(std::wstring_view error) const;
     void render_alerts();
+    void add_tray_icon();
+    void queue_notices(std::vector<std::wstring> notices);
+    void flush_notices();
     void notify_alert(const std::wstring& text);
+    void refresh_monitors();
     void update_feed(bool force = false);
     SourceKind selected_kind() const;
     std::optional<std::filesystem::path> choose_video() const;
@@ -110,6 +117,7 @@ private:
     void post(UiUpdate update);
     void receive();
     void finish();
+    [[noreturn]] void abandon();
     void render_rows();
     void show_details();
     LRESULT notify(NMHDR* notification);
@@ -150,10 +158,16 @@ private:
     AssistantMessage connection_result_{AssistantSignal::stopped, 0, {}};
     std::deque<AssistantMessage> alerts_;
     std::size_t remembered_alerts_ = 0;
+    std::vector<std::wstring> pending_notices_;
+    ULONGLONG next_notice_ = 0;
+    struct ProviderInputs { std::wstring endpoint, model, key; };
+    std::array<ProviderInputs, 4> provider_inputs_;
+    bool monitors_changed_ = false;
     std::vector<std::uint64_t> visible_;
     std::uint64_t selected_ = 0;
     std::mutex mutex_;
     std::deque<UiUpdate> updates_;
+    std::size_t queued_images_ = 0;
     std::jthread observer_;
     std::optional<SourceInfo> source_;
     std::optional<ReaderStatus> reader_info_;

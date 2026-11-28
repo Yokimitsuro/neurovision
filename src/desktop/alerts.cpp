@@ -14,6 +14,15 @@ namespace {
 constexpr std::size_t alert_history_limit = 80;
 constexpr ULONGLONG feed_publish_interval_ms = 250;
 constexpr wchar_t default_claude_model[] = L"claude-haiku-5-5";
+constexpr ULONGLONG notice_interval_ms = 15000;
+
+std::wstring start_failure(AssistantStart result) {
+    switch (result) {
+    case AssistantStart::missing_python: return L"missing_python";
+    case AssistantStart::missing_script: return L"missing_script";
+    default: return {};
+    }
+}
 
 }  // namespace
 
@@ -22,13 +31,24 @@ void DesktopUi::select_provider() {
     if (selected < 0 || selected > static_cast<int>(AssistantProvider::compatible)) {
         return;
     }
-    assistant_provider_ = static_cast<AssistantProvider>(selected);
+    const auto next = static_cast<AssistantProvider>(selected);
+    if (next == assistant_provider_) {
+        return;
+    }
+    // Arrow keys and the mouse wheel change the selection one step at a time. Each provider keeps its own
+    // fields in memory, so a key is never sent to another provider and browsing does not erase it.
+    provider_inputs_[static_cast<std::size_t>(assistant_provider_)] = {control_text(endpoint_), control_text(model_),
+                                                                       control_text(key_)};
+    assistant_provider_ = next;
     stop_assistant();
     reset_connection_test();
     remembered_alerts_ = 0;
     Button_SetCheck(assistant_switch_, BST_UNCHECKED);
-    SetWindowTextW(key_, L"");
-    SetWindowTextW(model_, assistant_provider_ == AssistantProvider::claude ? default_claude_model : L"");
+    const auto& restored = provider_inputs_[static_cast<std::size_t>(next)];
+    const bool default_model = restored.model.empty() && next == AssistantProvider::claude;
+    SetWindowTextW(endpoint_, restored.endpoint.c_str());
+    SetWindowTextW(key_, restored.key.c_str());
+    SetWindowTextW(model_, default_model ? default_claude_model : restored.model.c_str());
     refresh_assistant_controls();
     layout();
     refresh_status();
@@ -110,6 +130,7 @@ void DesktopUi::start_assistant() {
         settings.history.push_back({AssistantSignal::alert, alert->time, preview(alert->text)});
     }
     const auto identifier = private_feed_identifier();
+    std::wstring failure;
     if (!identifier.empty()) {
         const auto suffix = L"." + identifier;
         assistant_frames_.emplace(suffix, true);
@@ -119,9 +140,10 @@ void DesktopUi::start_assistant() {
             update_feed(true);
             const auto lang = language_codes[static_cast<std::size_t>(language_)];
             const auto generation = assistant_generation_;
-            if (assistant_process_.start(identifier, lang, settings, [this, generation](AssistantMessage message) {
-                    post(AssistantUpdate{generation, std::move(message)});
-                })) {
+            const auto started = assistant_process_.start(identifier, lang, settings, [this, generation](AssistantMessage message) {
+                post(AssistantUpdate{generation, std::move(message)});
+            });
+            if (started == AssistantStart::started) {
                 assistant_state_ = AssistantSignal::loading;
                 assistant_pixels_.store(true);
                 refresh_assistant_controls();
@@ -129,10 +151,12 @@ void DesktopUi::start_assistant() {
                 render_alerts();
                 return;
             }
+            failure = start_failure(started);
         }
     }
     stop_assistant();
     assistant_state_ = AssistantSignal::error;
+    assistant_error_ = std::move(failure);
     Button_SetCheck(assistant_switch_, BST_UNCHECKED);
     refresh_status();
     render_alerts();
@@ -186,7 +210,8 @@ void DesktopUi::test_connection() {
     const auto started = connection_process_.start({}, language, settings, [this, generation](AssistantMessage message) {
         post(ConnectionUpdate{generation, std::move(message)});
     });
-    connection_result_ = {started ? AssistantSignal::loading : AssistantSignal::error, 0, {}};
+    connection_result_ = started == AssistantStart::started ? AssistantMessage{AssistantSignal::loading, 0, {}} :
+                                                              AssistantMessage{AssistantSignal::error, 0, start_failure(started)};
     render_connection_test();
 }
 
@@ -231,6 +256,11 @@ std::wstring DesktopUi::provider_error(std::wstring_view error) const {
         std::pair{L"vision_probe_failed", Text::observer_vision_failed},
         std::pair{L"http|401", Text::observer_auth_failed},
         std::pair{L"http|403", Text::observer_auth_failed},
+        std::pair{L"missing_python", Text::observer_missing_python},
+        std::pair{L"missing_script", Text::observer_missing_script},
+        std::pair{L"missing_engine", Text::observer_missing_engine},
+        std::pair{L"engine_exited", Text::observer_engine_exited},
+        std::pair{L"engine_timeout", Text::observer_engine_timeout},
     };
     const auto found = std::ranges::find_if(errors, [&](const auto& entry) { return error == entry.first; });
     if (found != errors.end()) return t(found->second);
@@ -258,21 +288,65 @@ void DesktopUi::render_alerts() {
     SetWindowTextW(alerts_view_, text.c_str());
 }
 
-void DesktopUi::notify_alert(const std::wstring& text) {
+void DesktopUi::add_tray_icon() {
     NOTIFYICONDATAW notification{};
     notification.cbSize = sizeof(notification);
     notification.hWnd = window_;
     notification.uID = 1;
+    notification.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+    notification.uCallbackMessage = tray_message;
+    // The small metric picks the icon size for the taskbar's DPI instead of shrinking the 32 px icon.
+    if (FAILED(LoadIconMetric(instance_, MAKEINTRESOURCEW(IDI_NEUROVISION), LIM_SMALL, &notification.hIcon))) {
+        notification.hIcon = nullptr;
+    }
+    wcscpy_s(notification.szTip, L"NeuroVision");
+    tray_present_ = Shell_NotifyIconW(NIM_ADD, &notification) != FALSE;
+    if (notification.hIcon) {
+        DestroyIcon(notification.hIcon);  // The shell keeps its own copy.
+    }
+}
+
+void DesktopUi::queue_notices(std::vector<std::wstring> notices) {
+    // Alerts on screen need no toast; the rest are grouped so that a busy scene cannot flood Windows.
+    const bool visible = GetForegroundWindow() == window_ && !IsIconic(window_) && view_ == View::assistant;
+    if (closing_ || visible) {
+        return;
+    }
+    for (auto& notice : notices) {
+        if (pending_notices_.size() < 12) {
+            pending_notices_.push_back(std::move(notice));
+        }
+    }
+}
+
+void DesktopUi::flush_notices() {
+    const auto now = GetTickCount64();
+    if (pending_notices_.empty() || closing_ || now < next_notice_) {
+        return;
+    }
+    std::wstring body;
+    const auto count = std::min<std::size_t>(pending_notices_.size(), 3);
+    for (std::size_t index = 0; index < count; ++index) {
+        if (index) body += L"\r\n";
+        body += preview(pending_notices_[index], 248 / count);
+    }
+    if (pending_notices_.size() > count) body += L"\r\n…";
+    pending_notices_.clear();
+    next_notice_ = now + notice_interval_ms;
+    notify_alert(body);
+}
+
+void DesktopUi::notify_alert(const std::wstring& text) {
     if (!tray_present_) {
-        notification.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
-        notification.uCallbackMessage = tray_message;
-        notification.hIcon = LoadIconW(instance_, MAKEINTRESOURCEW(IDI_NEUROVISION));
-        wcscpy_s(notification.szTip, L"NeuroVision");
-        tray_present_ = Shell_NotifyIconW(NIM_ADD, &notification) != FALSE;
+        add_tray_icon();
     }
     if (tray_present_) {
+        NOTIFYICONDATAW notification{};
+        notification.cbSize = sizeof(notification);
+        notification.hWnd = window_;
+        notification.uID = 1;
         notification.uFlags = NIF_INFO;
-        notification.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+        notification.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME | NIIF_NOSOUND;
         wcscpy_s(notification.szInfoTitle, L"NeuroVision");
         wcsncpy_s(notification.szInfo, text.c_str(), _TRUNCATE);
         Shell_NotifyIconW(NIM_MODIFY, &notification);

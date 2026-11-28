@@ -4,6 +4,7 @@
 
 #include <commdlg.h>
 #include <windowsx.h>
+#include <winrt/base.h>
 
 #include <algorithm>
 #include <cwchar>
@@ -13,16 +14,56 @@
 namespace neurovision::desktop {
 namespace {
 
-constexpr std::size_t pending_update_limit = 1024;
+constexpr std::size_t pending_update_limit = 8192;
+constexpr std::size_t pending_image_limit = 8;  // About 2 MB of reduced frames while the window is busy.
+
+template <typename Update>
+bool carries_image(const Update& item) {
+    const auto* session = std::get_if<SessionUpdate>(&item);
+    return session && (std::holds_alternative<VisualFrame>(*session) || std::holds_alternative<VisualDetail>(*session));
+}
+
+template <typename Update>
+bool carries_activity(const Update& item) {
+    const auto* session = std::get_if<SessionUpdate>(&item);
+    return session && std::holds_alternative<Event>(*session);
+}
 
 }  // namespace
 
 void DesktopUi::populate_monitors() {
     try {
         monitors_ = monitors();
+        monitor_error_ = false;
     } catch (const std::exception&) {
+        monitors_.clear();
         monitor_error_ = true;
     }
+}
+
+void DesktopUi::refresh_monitors() {
+    // Keep the same monitor, or the same non-monitor source, selected when the list grows or shrinks.
+    const auto selection = SendMessageW(monitor_, CB_GETCURSEL, 0, 0);
+    std::wstring device;
+    if (selection >= 0 && static_cast<std::size_t>(selection) < monitors_.size()) {
+        device = monitors_[selection].description.DeviceName;
+    }
+    const auto kind = selected_kind();
+    populate_monitors();
+    monitors_changed_ = false;
+    LRESULT restored = 0;
+    if (kind != SourceKind::monitor) {
+        constexpr std::array others{SourceKind::video_file, SourceKind::window, SourceKind::region, SourceKind::camera};
+        restored = static_cast<LRESULT>(monitors_.size() + (std::ranges::find(others, kind) - others.begin()));
+    } else {
+        const auto same = std::ranges::find_if(monitors_, [&](const Monitor& monitor) {
+            return device == monitor.description.DeviceName;
+        });
+        restored = same == monitors_.end() ? 0 : same - monitors_.begin();
+    }
+    refresh_labels();
+    SendMessageW(monitor_, CB_SETCURSEL, static_cast<WPARAM>(restored), 0);
+    refresh_status();
 }
 
 void DesktopUi::refresh_status() {
@@ -70,7 +111,7 @@ void DesktopUi::refresh_status() {
         } else if (failure_ != S_OK) {
             wchar_t code[24];
             swprintf_s(code, L"0x%08X", static_cast<unsigned>(failure_));
-            resolution = std::wstring(t(Text::video_error)) + L" (" + code + L").";
+            resolution = std::wstring(t(Text::capture_error_code)) + L" (" + code + L").";
         } else {
             resolution = t(Text::capture_error);
         }
@@ -225,9 +266,15 @@ void DesktopUi::start_session(CaptureChoice choice) {
             }
         } catch (const GraphicsError& error) {
             post(CaptureError{error.code()});
+        } catch (const winrt::hresult_error& error) {
+            post(CaptureError{error.code()});
         } catch (const std::exception&) {
             post(CaptureError{S_OK});
+        } catch (...) {
+            post(CaptureError{E_UNEXPECTED});
         }
+        // Everything the session opened is closed by now; the window joins this thread only after this message.
+        post(ObserverExited{});
     });
     if (Button_GetCheck(assistant_switch_) == BST_CHECKED) {
         start_assistant();
@@ -251,8 +298,19 @@ void DesktopUi::stop() {
 
 void DesktopUi::post(UiUpdate update) {
     const std::lock_guard lock(mutex_);
-    if (updates_.size() == pending_update_limit) {
-        updates_.pop_front();
+    // While the window is busy, keep only the newest images and drop activity updates before anything else:
+    // source, error, end-of-session and assistant messages are never discarded.
+    if (carries_image(update)) {
+        if (queued_images_ == pending_image_limit) {
+            updates_.erase(std::ranges::find_if(updates_, [](const UiUpdate& item) { return carries_image(item); }));
+            --queued_images_;
+        }
+        ++queued_images_;
+    } else if (updates_.size() - queued_images_ >= pending_update_limit) {
+        const auto oldest = std::ranges::find_if(updates_, [](const UiUpdate& item) { return carries_activity(item); });
+        if (oldest != updates_.end()) {
+            updates_.erase(oldest);
+        }
     }
     updates_.push_back(std::move(update));
 }
@@ -262,6 +320,7 @@ void DesktopUi::receive() {
     {
         const std::lock_guard lock(mutex_);
         pending.swap(updates_);
+        queued_images_ = 0;
     }
     bool changed = false;
     bool status_changed = false;
@@ -275,9 +334,14 @@ void DesktopUi::receive() {
             receive_connection(*connection);
             continue;
         }
+        if (std::holds_alternative<ObserverExited>(item)) {
+            // The capture thread has released its devices, so joining cannot stall the window.
+            finish();
+            status_changed = true;
+            continue;
+        }
         auto* update = std::get_if<SessionUpdate>(&item);
         if (!update) {
-            finish();
             state_ = CaptureState::failed;
             failure_ = std::get<CaptureError>(item).code;
             status_changed = true;
@@ -361,9 +425,6 @@ void DesktopUi::receive() {
             stats_ = *stats;
             memory_time_ = std::max(memory_time_, stats->time);
             status_changed = true;
-            if (stats->done) {
-                finish();
-            }
         }
     }
     if (status_changed) {
@@ -375,16 +436,10 @@ void DesktopUi::receive() {
     if (status_changed || changed) {
         update_feed(!observer_.joinable());
     }
-    if (!closing_ && !notices.empty()) {
-        std::wstring body;
-        const auto count = std::min<std::size_t>(notices.size(), 3);
-        for (std::size_t index = 0; index < count; ++index) {
-            if (index) body += L"\r\n";
-            body += preview(notices[index], 248 / count);
-        }
-        if (notices.size() > count) body += L"\r\n…";
-        notify_alert(body);
+    if (!notices.empty()) {
+        queue_notices(std::move(notices));
     }
+    flush_notices();
     if (closing_ && !observer_.joinable()) {
         DestroyWindow(window_);
     }
@@ -396,7 +451,9 @@ void DesktopUi::finish() {
     }
     stopping_ = false;
     window_paused_ = false;
-    state_ = CaptureState::idle;
+    if (state_ != CaptureState::failed) {
+        state_ = CaptureState::idle;
+    }
     stop_assistant();
     render_alerts();
     visual_feed_.finish();
@@ -405,6 +462,9 @@ void DesktopUi::finish() {
     EnableWindow(read_, TRUE);
     EnableWindow(monitor_, TRUE);
     InvalidateRect(start_, nullptr, TRUE);
+    if (monitors_changed_) {
+        refresh_monitors();
+    }
 }
 
 }  // namespace neurovision::desktop

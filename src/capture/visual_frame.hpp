@@ -44,6 +44,8 @@ class VisualSampler {
 public:
     explicit VisualSampler(const Gpu& gpu) : gpu_(gpu) {}
     VisualFrame sample(const TextureDelta& source, Milliseconds time, DXGI_MODE_ROTATION rotation);
+    VisualFrame sample(ID3D11ShaderResourceView* source, int width, int height, Milliseconds time,
+                       DXGI_MODE_ROTATION rotation);
 
 private:
     void initialize();

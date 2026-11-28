@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <variant>
+#include <vector>
 
 namespace neurovision {
 
@@ -29,6 +30,9 @@ inline constexpr HRESULT scope_unavailable = HRESULT_FROM_WIN32(ERROR_NOT_SUPPOR
 
 // Validates the original target and reports whether its window is temporarily hidden.
 bool scope_visible(const ScopedTarget& target);
+
+// Visible top-level windows of other processes that have a title, sorted by title.
+std::vector<WindowTarget> capturable_windows();
 
 class ScopedCapture {
 public:

@@ -25,7 +25,7 @@ add_library(neurovision_core STATIC
 target_include_directories(neurovision_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(neurovision_core PUBLIC cxx_std_20)
 target_compile_definitions(neurovision_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
-target_link_libraries(neurovision_core PUBLIC d3d11 dxgi d3dcompiler windowsapp advapi32 mf mfplat mfreadwrite mfuuid ole32)
+target_link_libraries(neurovision_core PUBLIC d3d11 dxgi d3dcompiler windowsapp advapi32 mf mfplat mfreadwrite mfuuid ole32 dwmapi)
 
 add_executable(neurovision src/cli/main.cpp)
 target_link_libraries(neurovision PRIVATE neurovision_core shell32)
@@ -82,6 +82,9 @@ add_test(NAME timeline_rows COMMAND timeline_rows_test)
 add_executable(read_only_text_test tests/read_only_text.cpp)
 target_link_libraries(read_only_text_test PRIVATE neurovision_core comctl32)
 add_test(NAME read_only_text COMMAND read_only_text_test)
+add_executable(python_search_test tests/python_search.cpp src/integrations/assistant_process.cpp)
+target_link_libraries(python_search_test PRIVATE neurovision_core)
+add_test(NAME python_search COMMAND python_search_test)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_FOUND)
     add_test(NAME local_mcp COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mcp.py"

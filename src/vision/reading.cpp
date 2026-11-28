@@ -22,6 +22,8 @@ using winrt::Windows::Media::Ocr::OcrEngine;
 using winrt::Windows::Storage::Streams::Buffer;
 
 constexpr int failure_limit = 8;
+constexpr int enlarge_height = 256;
+constexpr double small_letter_height = 10;
 
 bool contains_word(std::wstring_view text, std::wstring_view word) {
     for (auto pos = text.find(word); pos != text.npos; pos = text.find(word, pos + word.size())) {
@@ -48,24 +50,84 @@ ReadingKind classify(std::wstring text) {
     return ReadingKind::text;
 }
 
-std::wstring recognize(const OcrEngine& engine, const RegionPixels& pixels) {
-    const auto& area = pixels.request.region;
-    const auto size = static_cast<std::uint32_t>(pixels.bgra.size());
+// Doubles a crop with bilinear filtering. Windows OCR misses text whose letters are only a few pixels tall.
+std::vector<std::uint8_t> enlarged(const std::vector<std::uint8_t>& bgra, int width, int height) {
+    std::vector<std::uint8_t> result(static_cast<std::size_t>(width) * height * 16);
+    auto* target = result.data();
+    for (int y = 0; y < height * 2; ++y) {
+        const float source_y = std::max(0.0f, (y + 0.5f) / 2 - 0.5f);
+        const int top = static_cast<int>(source_y);
+        const int bottom = std::min(top + 1, height - 1);
+        const float down = source_y - top;
+        for (int x = 0; x < width * 2; ++x) {
+            const float source_x = std::max(0.0f, (x + 0.5f) / 2 - 0.5f);
+            const int left = static_cast<int>(source_x);
+            const int right = std::min(left + 1, width - 1);
+            const float across = source_x - left;
+            const auto* a = bgra.data() + (static_cast<std::size_t>(top) * width + left) * 4;
+            const auto* b = bgra.data() + (static_cast<std::size_t>(top) * width + right) * 4;
+            const auto* c = bgra.data() + (static_cast<std::size_t>(bottom) * width + left) * 4;
+            const auto* d = bgra.data() + (static_cast<std::size_t>(bottom) * width + right) * 4;
+            for (int channel = 0; channel < 4; ++channel) {
+                const float upper = a[channel] + (b[channel] - a[channel]) * across;
+                const float lower = c[channel] + (d[channel] - c[channel]) * across;
+                *target++ = static_cast<std::uint8_t>(upper + (lower - upper) * down + 0.5f);
+            }
+        }
+    }
+    return result;
+}
+
+struct Recognition {
+    std::wstring text;
+    double letter_height = 0;  // Median word height in source pixels.
+};
+
+Recognition read_pixels(const OcrEngine& engine, const std::vector<std::uint8_t>& bgra, int width, int height,
+                        int scale) {
+    const auto size = static_cast<std::uint32_t>(bgra.size());
     Buffer buffer(size);
     buffer.Length(size);
-    std::memcpy(buffer.data(), pixels.bgra.data(), size);
-    const auto bitmap = SoftwareBitmap::CreateCopyFromBuffer(buffer, BitmapPixelFormat::Bgra8,
-                                                            area.right - area.left, area.bottom - area.top,
+    std::memcpy(buffer.data(), bgra.data(), size);
+    const auto bitmap = SoftwareBitmap::CreateCopyFromBuffer(buffer, BitmapPixelFormat::Bgra8, width, height,
                                                             BitmapAlphaMode::Ignore);
-    auto result = engine.RecognizeAsync(bitmap).get();
-    std::wstring text;
+    const auto result = engine.RecognizeAsync(bitmap).get();
+    Recognition recognition;
+    std::vector<double> heights;
     for (const auto& line : result.Lines()) {
-        if (!text.empty()) {
-            text += L"\r\n";
+        if (!recognition.text.empty()) {
+            recognition.text += L"\r\n";
         }
-        text += line.Text().c_str();
+        recognition.text += line.Text().c_str();
+        for (const auto& word : line.Words()) {
+            heights.push_back(word.BoundingRect().Height / scale);
+        }
     }
-    return text;
+    if (!heights.empty()) {
+        std::ranges::nth_element(heights, heights.begin() + heights.size() / 2);
+        recognition.letter_height = heights[heights.size() / 2];
+    }
+    return recognition;
+}
+
+std::size_t readable_characters(std::wstring_view text) {
+    return static_cast<std::size_t>(std::ranges::count_if(text, [](wchar_t ch) { return std::iswalnum(ch) != 0; }));
+}
+
+std::wstring recognize(const OcrEngine& engine, const RegionPixels& pixels) {
+    const auto& area = pixels.request.region;
+    const int width = area.right - area.left;
+    const int height = area.bottom - area.top;
+    auto first = read_pixels(engine, pixels.bgra, width, height, 1);
+    // Enlarging recovers letters only a few pixels tall but can misread larger ones, so it is a second
+    // attempt for small or missing text and wins only when it recognizes more characters.
+    const bool tiny_text = first.text.empty() || first.letter_height < small_letter_height;
+    if (!tiny_text || height > enlarge_height || width * 2 > static_cast<int>(OcrEngine::MaxImageDimension()) ||
+        pixels.bgra.size() != static_cast<std::size_t>(width) * height * 4) {
+        return first.text;
+    }
+    auto second = read_pixels(engine, enlarged(pixels.bgra, width, height), width * 2, height * 2, 2);
+    return readable_characters(second.text) > readable_characters(first.text) ? second.text : first.text;
 }
 
 }  // namespace
@@ -160,7 +222,7 @@ void RegionReader::run() {
             }
         }
         if (!engine) {
-            on_status_(false, L"Windows no tiene un idioma de lectura disponible.");
+            on_status_(false, L"Windows has no text recognition language installed.");
             return;
         }
         on_status_(true, engine.RecognizerLanguage().DisplayName().c_str());
@@ -200,10 +262,10 @@ void RegionReader::run() {
         }
     } catch (const winrt::hresult_error& error) {
         ready_ = false;
-        on_status_(false, L"Lectura de Windows indisponible. " + std::wstring(error.message().c_str()));
+        on_status_(false, L"Windows text recognition is unavailable. " + std::wstring(error.message().c_str()));
     } catch (const std::exception&) {
         ready_ = false;
-        on_status_(false, L"La lectura local se detuvo por un error.");
+        on_status_(false, L"Local text recognition stopped after an error.");
     }
 }
 

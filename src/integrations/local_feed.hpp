@@ -3,6 +3,8 @@
 #include "session/session.hpp"
 #include "vision/temporal.hpp"
 
+#include <functional>
+
 namespace neurovision {
 
 enum class FeedKind { events, visual, detail };
@@ -19,6 +21,8 @@ public:
     void disable();
     bool enabled() const { return view_ != nullptr; }
     void publish(std::string_view payload);
+    // Lets `write` fill exactly `size` bytes of the shared view while it is locked, avoiding a staging copy.
+    void publish(std::size_t size, const std::function<void(char*)>& write);
 
 private:
     FeedKind kind_;

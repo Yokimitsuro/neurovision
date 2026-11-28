@@ -31,14 +31,33 @@ struct Header {
 };
 static_assert(sizeof(Header) == 12);
 
-template<typename Integer>
-void append_number(std::string& payload, Integer value) {
-    auto bytes = static_cast<std::make_unsigned_t<Integer>>(value);
-    for (std::size_t i = 0; i < sizeof(Integer); ++i) {
-        payload.push_back(static_cast<char>(bytes & 0xff));
-        bytes >>= 8;
+// Writes little-endian fields and pixel data in order into a buffer that already has room for them.
+class Writer {
+public:
+    explicit Writer(char* target) : at_(target) {}
+
+    template<typename Integer>
+    void number(Integer value) {
+        auto bytes = static_cast<std::make_unsigned_t<Integer>>(value);
+        for (std::size_t i = 0; i < sizeof(Integer); ++i) {
+            *at_++ = static_cast<char>(bytes & 0xff);
+            bytes >>= 8;
+        }
     }
-}
+
+    void pixels(const std::vector<std::uint8_t>& rgb) {
+        if (!rgb.empty()) {
+            std::memcpy(at_, rgb.data(), rgb.size());
+            at_ += rgb.size();
+        }
+    }
+
+private:
+    char* at_;
+};
+
+constexpr std::size_t frame_header_size = 8 + 8 + 2 + 2 + 2;
+constexpr std::size_t detail_header_size = 8 + 8 + 8 + 4 + 4 + 2 + 2 + 2 + 1;
 
 PSECURITY_DESCRIPTOR private_descriptor() {
     HANDLE token = nullptr;
@@ -139,19 +158,28 @@ void LocalFeed::disable() {
 }
 
 void LocalFeed::publish(std::string_view payload) {
-    if (!enabled() || payload.size() > names(kind_).size - sizeof(Header)) {
+    publish(payload.size(), [&](char* target) {
+        if (!payload.empty()) {
+            std::memcpy(target, payload.data(), payload.size());
+        }
+    });
+}
+
+void LocalFeed::publish(std::size_t size, const std::function<void(char*)>& write) {
+    if (!enabled() || size > names(kind_).size - sizeof(Header)) {
         return;
     }
-    const auto locked = WaitForSingleObject(mutex_, kind_ == FeedKind::detail ? 15 : 0);
+    // A new image follows within 70 ms, so a busy reader only costs one visual frame. The event snapshot is
+    // republished only when it changes, so it waits briefly instead of leaving readers a stale state.
+    const DWORD patience = kind_ == FeedKind::visual ? 0 : (kind_ == FeedKind::detail ? 15 : 20);
+    const auto locked = WaitForSingleObject(mutex_, patience);
     if (locked != WAIT_OBJECT_0 && locked != WAIT_ABANDONED) {
         return;
     }
     auto& header = *static_cast<Header*>(view_);
     header.marker = magic;
-    header.length = static_cast<std::uint32_t>(payload.size());
-    if (!payload.empty()) {
-        std::memcpy(static_cast<char*>(view_) + sizeof(Header), payload.data(), payload.size());
-    }
+    header.length = static_cast<std::uint32_t>(size);
+    write(static_cast<char*>(view_) + sizeof(Header));
     InterlockedExchange(&header.active, 1);
     ReleaseMutex(mutex_);
 }
@@ -220,54 +248,56 @@ void VisualFeed::push_detail(const VisualDetail& focus) {
 
 void VisualFeed::publish_details() {
     if (!detail_.enabled()) return;
-    std::string payload;
     std::size_t length = 12;
     for (const auto& stored : detail_frames_) {
-        length += 39 + stored.detail.before.rgb.size() + stored.detail.after.rgb.size();
+        length += detail_header_size + stored.detail.before.rgb.size() + stored.detail.after.rgb.size();
     }
-    payload.reserve(length);
-    append_number(payload, session_id_);
-    append_number(payload, static_cast<std::uint32_t>(detail_frames_.size()));
-    for (const auto& stored : detail_frames_) {
-        const auto& focus = stored.detail;
-        const auto& before = focus.before;
-        const auto& after = focus.after;
-        append_number(payload, stored.sequence);
-        append_number(payload, before.time);
-        append_number(payload, after.time);
-        append_number(payload, static_cast<std::uint32_t>(focus.region.left));
-        append_number(payload, static_cast<std::uint32_t>(focus.region.top));
-        append_number(payload, static_cast<std::uint16_t>(after.width));
-        append_number(payload, static_cast<std::uint16_t>(after.height));
-        append_number(payload, static_cast<std::uint16_t>(after.rotation));
-        append_number(payload, static_cast<std::uint8_t>(focus.brief));
-        payload.append(reinterpret_cast<const char*>(before.rgb.data()), before.rgb.size());
-        payload.append(reinterpret_cast<const char*>(after.rgb.data()), after.rgb.size());
-    }
-    detail_.publish(payload);
+    detail_.publish(length, [&](char* target) {
+        Writer payload(target);
+        payload.number(session_id_);
+        payload.number(static_cast<std::uint32_t>(detail_frames_.size()));
+        for (const auto& stored : detail_frames_) {
+            const auto& focus = stored.detail;
+            const auto& before = focus.before;
+            const auto& after = focus.after;
+            payload.number(stored.sequence);
+            payload.number(before.time);
+            payload.number(after.time);
+            payload.number(static_cast<std::uint32_t>(focus.region.left));
+            payload.number(static_cast<std::uint32_t>(focus.region.top));
+            payload.number(static_cast<std::uint16_t>(after.width));
+            payload.number(static_cast<std::uint16_t>(after.height));
+            payload.number(static_cast<std::uint16_t>(after.rotation));
+            payload.number(static_cast<std::uint8_t>(focus.brief));
+            payload.pixels(before.rgb);
+            payload.pixels(after.rgb);
+        }
+    });
 }
 
 void VisualFeed::publish() {
     if (!enabled()) {
         return;
     }
-    std::string payload;
-    if (!frames_.empty()) {
-        payload.reserve(16 + frames_.size() * (22 + frames_.back().frame.rgb.size()));
-    }
-    append_number(payload, session_id_);
-    append_number(payload, static_cast<std::uint32_t>(frames_.size()));
-    append_number(payload, static_cast<std::uint32_t>(live_));
+    std::size_t length = 16;
     for (const auto& stored : frames_) {
-        const auto& frame = stored.frame;
-        append_number(payload, stored.sequence);
-        append_number(payload, frame.time);
-        append_number(payload, static_cast<std::uint16_t>(frame.width));
-        append_number(payload, static_cast<std::uint16_t>(frame.height));
-        append_number(payload, static_cast<std::uint16_t>(frame.rotation));
-        payload.append(reinterpret_cast<const char*>(frame.rgb.data()), frame.rgb.size());
+        length += frame_header_size + stored.frame.rgb.size();
     }
-    feed_.publish(payload);
+    feed_.publish(length, [&](char* target) {
+        Writer payload(target);
+        payload.number(session_id_);
+        payload.number(static_cast<std::uint32_t>(frames_.size()));
+        payload.number(static_cast<std::uint32_t>(live_));
+        for (const auto& stored : frames_) {
+            const auto& frame = stored.frame;
+            payload.number(stored.sequence);
+            payload.number(frame.time);
+            payload.number(static_cast<std::uint16_t>(frame.width));
+            payload.number(static_cast<std::uint16_t>(frame.height));
+            payload.number(static_cast<std::uint16_t>(frame.rotation));
+            payload.pixels(frame.rgb);
+        }
+    });
 }
 
 std::string feed_snapshot(std::string_view state, std::uint64_t session_id, Milliseconds time,

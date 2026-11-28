@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -384,7 +385,13 @@ void observe_video(const std::filesystem::path& path, bool read_text,
                    const VisualPermission& share_frames, const VisualPermission& share_details) {
     Perception perception;
     auto reader = make_reader(read_text, sink);
-    const Gpu gpu;
+    std::optional<Gpu> device;
+    try {
+        device.emplace(nullptr, true);
+    } catch (const GraphicsError&) {
+        device.emplace();  // Without decoder support the file is decoded on the CPU.
+    }
+    const Gpu& gpu = *device;
     VisualPipeline visual(gpu, perception, reader.get(), sink);
     VisualSampler sampler(gpu);
     VideoFile video(gpu, path);

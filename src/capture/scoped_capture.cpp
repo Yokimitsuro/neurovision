@@ -1,11 +1,14 @@
 #include "capture/scoped_capture.hpp"
 
+#include <dwmapi.h>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <winrt/Windows.Foundation.Metadata.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+#include <winrt/Windows.Security.Authorization.AppCapabilityAccess.h>
 
+#include <algorithm>
 #include <atomic>
 #include <optional>
 
@@ -16,6 +19,7 @@ using namespace winrt::Windows::Graphics;
 using namespace winrt::Windows::Graphics::Capture;
 using namespace winrt::Windows::Graphics::DirectX;
 using winrt::Windows::Foundation::Metadata::ApiInformation;
+using winrt::Windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
 using SurfaceAccess = ::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess;
 
 bool contains(const RECT& outer, const RECT& inner) {
@@ -48,6 +52,33 @@ Direct3D11::IDirect3DDevice wrap_device(const Gpu& gpu) {
 }
 
 }  // namespace
+
+std::vector<WindowTarget> capturable_windows() {
+    std::vector<WindowTarget> windows;
+    EnumWindows([](HWND window, LPARAM data) -> BOOL {
+        DWORD process = 0;
+        DWORD cloaked = 0;
+        GetWindowThreadProcessId(window, &process);
+        DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+        const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        if (!process || process == GetCurrentProcessId() || cloaked || !IsWindowVisible(window) ||
+            (style & WS_EX_TOOLWINDOW)) {
+            return TRUE;
+        }
+        // For another process, GetWindowText copies the stored caption instead of sending WM_GETTEXT, so a
+        // hung window cannot block this list. GetWindowTextLength gives no such guarantee.
+        std::wstring title(512, L'\0');
+        title.resize(GetWindowTextW(window, title.data(), static_cast<int>(title.size())));
+        if (!title.empty()) {
+            reinterpret_cast<std::vector<WindowTarget>*>(data)->push_back({window, process, std::move(title)});
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&windows));
+    std::ranges::sort(windows, [](const auto& a, const auto& b) {
+        return CompareStringOrdinal(a.title.c_str(), -1, b.title.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+    });
+    return windows;
+}
 
 bool scope_visible(const ScopedTarget& target) {
     if (const auto* window = std::get_if<WindowTarget>(&target)) {
@@ -83,6 +114,7 @@ struct ScopedCapture::Impl {
         if (ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled")) {
             session.IsCursorCaptureEnabled(false);
         }
+        hide_border();
         session.StartCapture();
     }
 
@@ -92,6 +124,22 @@ struct ScopedCapture::Impl {
             if (pool) pool.Close();
         } catch (const winrt::hresult_error&) {
             // A source can close before teardown reaches the capture session.
+        }
+    }
+
+    // Windows 11 draws a yellow frame around captured content unless the app is allowed to omit it.
+    // Earlier versions lack the property and keep the frame.
+    void hide_border() {
+        if (!ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired")) {
+            return;
+        }
+        try {
+            const auto access = GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless).get();
+            if (access == AppCapabilityAccessStatus::Allowed) {
+                session.IsBorderRequired(false);
+            }
+        } catch (const winrt::hresult_error&) {
+            // The frame is cosmetic; capture continues with it.
         }
     }
 

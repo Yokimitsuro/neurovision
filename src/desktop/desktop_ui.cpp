@@ -5,6 +5,7 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cwchar>
 #include <memory>
 
@@ -15,7 +16,22 @@ namespace neurovision::desktop {
 using namespace style;
 
 LRESULT DesktopUi::handle(UINT message, WPARAM wparam, LPARAM lparam) {
+    // Explorer broadcasts this after it restarts; its notification area forgot every icon.
+    static const UINT taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+    if (message == taskbar_created && taskbar_created) {
+        if (tray_present_) {
+            add_tray_icon();
+        }
+        return 0;
+    }
     switch (message) {
+    case WM_DISPLAYCHANGE:
+        // A running session keeps its monitor; the list is refreshed once it ends.
+        monitors_changed_ = true;
+        if (!observer_.joinable()) {
+            refresh_monitors();
+        }
+        return 0;
     case WM_CREATE:
         dpi_ = GetDpiForWindow(window_);
         create_controls();
@@ -132,6 +148,9 @@ LRESULT DesktopUi::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         paint();
         return 0;
     case WM_TIMER:
+        if (wparam == close_timer_id) {
+            abandon();
+        }
         receive();
         return 0;
     case tray_message:
@@ -144,7 +163,11 @@ LRESULT DesktopUi::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_CLOSE:
         closing_ = true;
         if (observer_.joinable()) {
+            // The window closes once capture has released its devices; a capture that never returns
+            // must not keep a hidden process alive forever.
             stop();
+            ShowWindow(window_, SW_HIDE);
+            SetTimer(window_, close_timer_id, close_timeout_ms, nullptr);
         } else {
             DestroyWindow(window_);
         }
@@ -163,10 +186,24 @@ LRESULT DesktopUi::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         visual_feed_.disable();
         feed_.disable();
         KillTimer(window_, update_timer_id);
+        KillTimer(window_, close_timer_id);
         PostQuitMessage(0);
         return 0;
     }
     return DefWindowProcW(window_, message, wparam, lparam);
+}
+
+void DesktopUi::abandon() {
+    // The capture thread still uses this object, so normal teardown would wait for it indefinitely.
+    if (tray_present_) {
+        NOTIFYICONDATAW notification{};
+        notification.cbSize = sizeof(notification);
+        notification.hWnd = window_;
+        notification.uID = 1;
+        Shell_NotifyIconW(NIM_DELETE, &notification);
+    }
+    TerminateProcess(GetCurrentProcess(), 0);
+    std::abort();
 }
 
 LRESULT CALLBACK DesktopUi::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {

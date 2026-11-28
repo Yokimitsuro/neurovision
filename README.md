@@ -8,11 +8,11 @@ En una instalación junto a versiones anteriores, abre **NeuroVision Directo.exe
 
 Abre **NeuroVision.exe**, elige un monitor y pulsa **Iniciar observación**. Deja marcada **Leer texto localmente** para que NeuroVision intente reconocer el texto de las zonas que cambian. En **Cronología**, **Solo texto** filtra las lecturas y **Solo marcas** muestra cambios bruscos, intervalos oscuros o casi inmóviles y posibles desplazamientos globales. Selecciona una fila para ver su evidencia y su tiempo.
 
-En el primer inicio, la interfaz usa el idioma de Windows si está disponible en español, inglés o francés. En otros idiomas, muestra la interfaz en inglés. El selector **Idioma** permite elegir una traducción manual o volver a **Idioma del sistema**. La elección manual se guarda en `NeuroVision.ini`, junto al ejecutable cuando la carpeta permite escritura. El idioma de reconocimiento de texto sigue la configuración de Windows.
+En el primer inicio, la interfaz usa el idioma de Windows si está disponible en español, inglés o francés. En otros idiomas, muestra la interfaz en inglés. El selector **Idioma** permite elegir una traducción manual o volver a **Idioma del sistema**. La elección manual se guarda en `NeuroVision.ini`, junto al ejecutable cuando la carpeta permite escritura y, si no, en `%LOCALAPPDATA%\NeuroVision`. El idioma de reconocimiento de texto sigue la configuración de Windows.
 
 ## Observar solo una ventana o una zona
 
-- **Ventana…** → **Elegir ventana…**. Selecciona una ventana de la lista para iniciar la observación. La captura sigue esa ventana al moverla o redimensionarla, aunque otra quede encima. Si la minimizas, se pausa y se reanuda al restaurarla. Una ventana de diálogo independiente puede requerir su propia selección o una zona que la incluya.
+- **Ventana…** → **Elegir ventana…**. Selecciona una ventana de la lista para iniciar la observación. La captura sigue esa ventana al moverla o redimensionarla, aunque otra quede encima. Si la minimizas, se pausa y se reanuda al restaurarla. En Windows 11, NeuroVision pide capturar sin el borde amarillo; en Windows 10 el borde se mantiene. Una ventana de diálogo independiente puede requerir su propia selección o una zona que la incluya.
 - **Zona de pantalla…** → **Marcar zona…**. Arrastra un rectángulo dentro de un monitor y suelta para empezar. **Esc** cancela. La zona queda fija en el monitor y muestra lo que aparezca dentro. Si cambia la disposición de ese monitor, selecciona la zona de nuevo.
 
 Puedes elegir el proveedor en **Avisos IA** y activar **Avisos automáticos** para cualquiera de las fuentes. La lectura local, los detalles visuales y MCP utilizan la imagen de la fuente seleccionada. El recorte de zona se aplica en la GPU antes del análisis. La captura selectiva requiere Windows 10 1903 o posterior y la disponibilidad de Windows Graphics Capture. [Captura de ventanas de Windows](https://learn.microsoft.com/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow)
@@ -23,7 +23,7 @@ En **Fuente de vídeo**, elige **Cámara…** y **Elegir cámara…**. Seleccion
 
 ## Analizar un vídeo y revisar marcas de cámara
 
-En **Fuente de vídeo**, elige **Archivo de vídeo…** y pulsa **Abrir vídeo…**. NeuroVision decodifica el archivo localmente y analiza los fotogramas siguiendo sus tiempos de presentación. Prueba primero con un **MP4 con H.264**. Los demás formatos dependen de los códecs de Media Foundation disponibles en Windows. Esta entrada analiza imagen y puede leer texto si activas la opción correspondiente.
+En **Fuente de vídeo**, elige **Archivo de vídeo…** y pulsa **Abrir vídeo…**. NeuroVision decodifica el archivo localmente y analiza los fotogramas siguiendo sus tiempos de presentación. Si la GPU lo admite, la decodificación se hace en ella y el análisis con `--fast` es mucho más rápido; si no, Media Foundation decodifica en la CPU. Prueba primero con un **MP4 con H.264**. Los demás formatos dependen de los códecs de Media Foundation disponibles en Windows. Esta entrada analiza imagen y puede leer texto si activas la opción correspondiente.
 
 También puedes abrir un archivo directamente con `NeuroVision.exe --video "C:\Videos\partida.mp4"`.
 
@@ -114,6 +114,8 @@ El conector MCP suministra evidencia visual cuando el cliente llama a una herram
 2. Elige un **Proveedor** y el modo **Narración de cambios** o **Cambios relevantes**.
 3. Marca **Activar avisos automáticos** y pulsa **Iniciar observación**. Si ya estás observando una fuente, el motor de avisos arranca al marcar la casilla.
 
+El observador necesita Python 3. NeuroVision lo busca en su propia carpeta y en las carpetas del `PATH`, nunca en la carpeta desde la que se abrió, y avisa si no lo encuentra.
+
 Puedes pulsar **Probar conexión** antes de activar los avisos. NeuroVision envía una imagen de color generada en memoria al proveedor elegido y comprueba que el modelo reconozca el color. La prueba funciona con la observación detenida y solo usa esa imagen. Si eliges un proveedor externo, la consulta puede consumir cuota.
 
 **Narración de cambios** describe la escena inicial y los cambios visibles que identifica, como navegación o cambios de actividad. **Cambios relevantes** se centra en avisos, transiciones y resultados evidentes. Ambos modos presentan las observaciones en la pestaña y como notificaciones de Windows, sujetas a las preferencias del sistema.
@@ -133,7 +135,7 @@ Cuando detecta un cambio aislado y pequeño, el observador puede enviar el conte
 
 El observador conserva los cambios pendientes en orden. Agrupa hasta tres escenas en una consulta con proveedores externos compatibles. Cada escena recibe su propia decisión. En las consultas agrupadas envía las vistas de antes y después y puede reutilizar imágenes idénticas. Si la respuesta omite alguna escena, la revisa por separado. También verifica de forma individual las escenas breves y los detalles que el modelo descartó en grupo. Qwen local compara una escena por consulta y reduce las imágenes intermedias idénticas.
 
-La cola admite hasta 12 escenas pendientes y da preferencia a las breves y a los detalles si se llena. El observador deja al menos dos segundos entre el inicio de las consultas externas y espera algo más si el proveedor está saturado. Los avisos conservan entradas individuales en **Avisos IA** y pueden llegar juntos en una notificación de Windows. Desmarca la casilla o pulsa **Detener observación** para parar el envío y las notificaciones.
+La cola admite hasta 12 escenas pendientes y da preferencia a las breves y a los detalles si se llena. El observador deja al menos dos segundos entre el inicio de las consultas externas y espera algo más si el proveedor está saturado. Los avisos conservan entradas individuales en **Avisos IA** y pueden llegar juntos en una notificación de Windows. Las notificaciones son silenciosas, se agrupan con al menos 15 segundos entre una y otra y se omiten mientras **Avisos IA** está a la vista. Desmarca la casilla o pulsa **Detener observación** para parar el envío y las notificaciones.
 
 El observador recuerda avisos recientes e incidencias como errores y desconexiones durante un máximo de 30 minutos. Puede usar ese contexto para relacionar una recuperación visible con un fallo anterior. El contexto se mantiene en memoria durante la sesión, incluso si pausas los avisos o minimizas la ventana que observas. Se reinicia al empezar una observación o cambiar la conexión con la IA.
 
@@ -191,6 +193,13 @@ La interfaz también se puede abrir desde `build\Release\NeuroVisionApp.exe`. Pa
 ```powershell
 .\build\Release\neurovision.exe --list
 .\build\Release\neurovision.exe --monitor 0 --seconds 15 --ocr > events.ndjson
+```
+
+También puedes observar una ventana por parte de su título o una cámara por su índice. `--list-windows` y `--list-cameras` muestran las disponibles.
+
+```powershell
+.\build\Release\neurovision.exe --window "Bloc de notas" --seconds 30 --ocr > window.ndjson
+.\build\Release\neurovision.exe --camera 0 --seconds 30 > camera.ndjson
 ```
 
 `--list` enumera los monitores de la sesión. Tras escoger el índice, puedes omitir `--seconds` para observar hasta pulsar `Ctrl+C`. Redirige la salida a un archivo o a un consumidor. Si muestras los eventos en el mismo monitor observado, el texto de la consola genera actividad visual por sí mismo.

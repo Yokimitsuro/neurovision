@@ -5,6 +5,7 @@ from collections import deque
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 import json
+import os
 from queue import Empty, Queue
 from pathlib import Path
 import re
@@ -19,7 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from neurovision_mcp import read_details, read_session, read_visual
+from neurovision_mcp import read_details, read_session, read_visual, visual_tip
 from observer_backends import (ALERT_SCHEMA, CodexObserver, HttpObserver, NoRedirect,
                                ObserverError, TemporaryError, chat_image, image_parts)
 
@@ -66,23 +67,26 @@ class LocalModel:
         binary = self.root / 'runtime' / 'llama-server.exe'
         model = self.root / 'models' / 'Qwen3VL-2B-Instruct-Q4_K_M.gguf'
         projector = self.root / 'models' / 'mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf'
+        # Errors use codes that the app translates; free text would reach the user in English only.
         if not all(path.is_file() for path in (binary, model, projector)):
-            raise RuntimeError('Qwen3-VL or its local runtime is missing from vision-engine.')
+            raise ObserverError('missing_engine')
         with socket.socket() as reservation:
             reservation.bind(('127.0.0.1', 0))
             port = reservation.getsockname()[1]
         self.url = f'http://127.0.0.1:{port}'
+        # Other processes of the same user can read a command line, but not this process's environment.
+        environment = {**os.environ, 'LLAMA_API_KEY': self.key}
         self.process = subprocess.Popen([
-            str(binary), '--host', '127.0.0.1', '--port', str(port), '--api-key', self.key,
+            str(binary), '--host', '127.0.0.1', '--port', str(port),
             '--model', str(model), '--mmproj', str(projector), '--gpu-layers', '99',
             '--ctx-size', '4096', '--parallel', '1', '--no-webui', '--alias', 'neurovision-qwen',
-        ], cwd=binary.parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW)
+        ], cwd=binary.parent, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             deadline = time.monotonic() + 115
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
-                    raise RuntimeError(f'The local llama.cpp process exited ({self.process.returncode}).')
+                    raise ObserverError('engine_exited')
                 try:
                     if self.request('/health', timeout=1).get('status') == 'ok':
                         identity = self.request('/v1/models', timeout=2).get('data', [])
@@ -91,7 +95,7 @@ class LocalModel:
                 except (URLError, TimeoutError, ValueError):
                     pass
                 time.sleep(.5)
-            raise RuntimeError('Qwen3-VL did not become ready before the startup timeout.')
+            raise ObserverError('engine_timeout')
         except BaseException:
             self.close()
             raise
@@ -125,7 +129,7 @@ class LocalModel:
             raise
         except (URLError, TimeoutError, ConnectionError, HTTPException):
             if self.process and self.process.poll() is not None:
-                raise RuntimeError(f'The local llama.cpp process exited ({self.process.returncode}).') from None
+                raise ObserverError('engine_exited') from None
             raise TemporaryError('connection') from None
         return reply['choices'][0]['message']['content']
 
@@ -403,7 +407,7 @@ def reason(model, language, suffix, narrative, work, done, errors, remote, histo
 
     def check_live(session):
         while not done.is_set():
-            current = read_visual(suffix)
+            current = visual_tip(suffix)
             if current is not None:
                 if current[0] == session and current[1]:
                     return
@@ -542,6 +546,10 @@ def observe(suffix, narrative, remote, work, done):
     gate = ChangeGate(narrative)
     missing = None
     while not done.is_set():
+        tip = visual_tip(suffix)
+        if tip is not None and tip[0] == previous_session and tip[1] and tip[2] <= sequence:
+            time.sleep(.18)  # No new frame: skip copying the whole visual buffer.
+            continue
         snapshot = read_visual(suffix)
         if snapshot is None:
             if missing is None:
@@ -634,7 +642,7 @@ def main():
     except KeyboardInterrupt:
         return 0
     except HTTPError as error:
-        emit('error', f'The local visual engine reported HTTP {error.code}.')
+        emit('error', f'http|{error.code}')
         return 1
     except Exception as error:  # The app only learns about a failure from this line.
         emit('error', (str(error) or type(error).__name__)[:220])

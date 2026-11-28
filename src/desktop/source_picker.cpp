@@ -11,25 +11,6 @@ namespace {
 
 constexpr int source_list = 101;
 
-BOOL CALLBACK collect_window(HWND window, LPARAM data) {
-    DWORD process = 0;
-    DWORD cloaked = 0;
-    GetWindowThreadProcessId(window, &process);
-    DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
-    const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
-    const auto length = GetWindowTextLengthW(window);
-    if (!process || process == GetCurrentProcessId() || cloaked || !IsWindowVisible(window) ||
-        (style & WS_EX_TOOLWINDOW) || length <= 0) {
-        return TRUE;
-    }
-    std::wstring title(static_cast<std::size_t>(length) + 1, L'\0');
-    title.resize(GetWindowTextW(window, title.data(), length + 1));
-    if (!title.empty()) {
-        reinterpret_cast<std::vector<WindowTarget>*>(data)->push_back({window, process, std::move(title)});
-    }
-    return TRUE;
-}
-
 struct SourcePicker {
     Language language;
     Text title, hint, empty;
@@ -251,11 +232,7 @@ LRESULT CALLBACK overlay_proc(HWND overlay, UINT message, WPARAM wparam, LPARAM 
 }  // namespace
 
 std::optional<WindowTarget> choose_window(HWND owner, Language language) {
-    std::vector<WindowTarget> windows;
-    EnumWindows(collect_window, reinterpret_cast<LPARAM>(&windows));
-    std::ranges::sort(windows, [](const auto& a, const auto& b) {
-        return CompareStringOrdinal(a.title.c_str(), -1, b.title.c_str(), -1, TRUE) == CSTR_LESS_THAN;
-    });
+    auto windows = capturable_windows();
     SourcePicker picker{language, Text::choose_window, Text::window_hint, Text::no_windows, {}, {}};
     for (const auto& window : windows) picker.names.push_back(window.title);
     show_sources(owner, picker);

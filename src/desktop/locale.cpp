@@ -23,7 +23,7 @@ constexpr std::array<std::array<const wchar_t*, 3>, static_cast<std::size_t>(Tex
     {L"No se pudo consultar los monitores.", L"Could not list monitors.", L"Impossible de lister les écrans."},
     {L"Mueve esta ventana a otro monitor.", L"Move this window to another monitor.", L"Déplacez cette fenêtre vers un autre écran."},
     {L"Fotogramas", L"Frames", L"Images"},
-    {L"Act. omitidas", L"Updates skipped", L"Actualis. omises"},
+    {L"Act. omitidas", L"Updates skipped", L"MàJ omises"},
     {L"Tiempo", L"Elapsed", L"Durée"},
     {L"Duración total", L"Video duration", L"Durée totale"},
     {L"El historial se conserva durante esta sesión.", L"History is kept for this session.", L"L’historique est conservé pendant cette session."},
@@ -74,7 +74,7 @@ constexpr std::array<std::array<const wchar_t*, 3>, static_cast<std::size_t>(Tex
     {L"Se muestran las lecturas más recientes.", L"Showing the most recent readings.", L"Les lectures les plus récentes sont affichées."},
     {L"Procesamiento local", L"Local processing", L"Traitement local"},
     {L"Idioma", L"Language", L"Langue"},
-    {L"Compartir eventos por MCP", L"Share events via MCP", L"Partager les événements"},
+    {L"Compartir eventos por MCP", L"Share events via MCP", L"Partager les événements via MCP"},
     {L"Conexión local activa", L"Local connection active", L"Connexion locale active"},
     {L"Conexión local no disponible", L"Local connection unavailable", L"Connexion locale indisponible"},
     {L"Archivo de vídeo…", L"Video file…", L"Fichier vidéo…"},
@@ -172,6 +172,12 @@ constexpr std::array<std::array<const wchar_t*, 3>, static_cast<std::size_t>(Tex
     {L"El modelo respondió, pero no reconoció el color de prueba.", L"The model replied but did not recognize the test color.", L"Le modèle a répondu sans reconnaître la couleur de test."},
     {L"El proveedor denegó el acceso. Revisa la clave y los permisos del modelo.", L"The provider denied access. Check the key and model permissions.", L"Le fournisseur a refusé l’accès. Vérifiez la clé et les autorisations du modèle."},
     {L"Idioma del sistema", L"System language", L"Langue du système"},
+    {L"No se encontró Python 3. Instálalo y añádelo al PATH.", L"Python 3 was not found. Install it and add it to PATH.", L"Python 3 est introuvable. Installez-le et ajoutez-le au PATH."},
+    {L"Falta cli\\neurovision_ai.py junto a NeuroVision.exe.", L"cli\\neurovision_ai.py is missing next to NeuroVision.exe.", L"Le fichier cli\\neurovision_ai.py est absent à côté de NeuroVision.exe."},
+    {L"Falta el modelo Qwen o su motor en la carpeta vision-engine.", L"The Qwen model or its runtime is missing from the vision-engine folder.", L"Le modèle Qwen ou son moteur est absent du dossier vision-engine."},
+    {L"El motor visual local se cerró. Comprueba la memoria de la GPU.", L"The local vision engine closed. Check the available GPU memory.", L"Le moteur visuel local s’est fermé. Vérifiez la mémoire GPU disponible."},
+    {L"El motor visual local tardó demasiado en arrancar.", L"The local vision engine took too long to start.", L"Le moteur visuel local a mis trop de temps à démarrer."},
+    {L"Error de captura", L"Capture error", L"Erreur de capture"},
 }};
 
 static_assert(strings.back()[0] != nullptr);

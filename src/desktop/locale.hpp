@@ -39,7 +39,9 @@ enum class Text {
     advanced_connections, advanced_hint, share_hint, share_visual_hint, mcp_active,
     camera_source, choose_camera, camera_hint, camera_selection_hint, no_cameras, camera_failed, camera_denied,
     test_connection, test_running, test_passed, test_failed, observer_vision_failed, observer_auth_failed,
-    system_language_option, count,
+    system_language_option, observer_missing_python, observer_missing_script,
+    observer_missing_engine, observer_engine_exited, observer_engine_timeout, capture_error_code,
+    count,
 };
 
 const wchar_t* translate(Language language, Text key);

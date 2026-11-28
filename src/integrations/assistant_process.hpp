@@ -4,8 +4,10 @@
 
 #include <windows.h>
 
+#include <filesystem>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -30,7 +32,12 @@ struct AssistantSettings {
     bool test_connection = false;
 };
 
+enum class AssistantStart { started, missing_script, missing_python, failed };
+
 std::wstring private_feed_identifier();
+
+// Looks in the application folder and the absolute folders of `search_path` (a PATH value) only.
+std::wstring find_python(const std::filesystem::path& application, std::wstring_view search_path);
 
 class AssistantProcess {
 public:
@@ -41,11 +48,13 @@ public:
     AssistantProcess(const AssistantProcess&) = delete;
     AssistantProcess& operator=(const AssistantProcess&) = delete;
 
-    bool start(const std::wstring& identifier, const wchar_t* language, const AssistantSettings& settings, Sink sink);
+    AssistantStart start(const std::wstring& identifier, const wchar_t* language, const AssistantSettings& settings,
+                         Sink sink);
     void stop();
 
 private:
     HANDLE job_ = nullptr;
+    std::jthread writer_;
     std::jthread reader_;
 };
 

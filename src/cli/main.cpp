@@ -1,4 +1,5 @@
 #include "session/session.hpp"
+#include "capture/camera_capture.hpp"
 #include "vision/temporal.hpp"
 #include "integrations/json_text.hpp"
 #include "integrations/local_feed.hpp"
@@ -79,8 +80,12 @@ void print_update(const SessionUpdate& update, std::size_t index) {
         std::cout << "{\"type\":\"source\",\"time_ms\":" << source->time;
         if (source->kind == SourceKind::video_file) {
             std::cout << ",\"source_kind\":\"video_file\",\"duration_ms\":" << source->duration;
-        } else {
+        } else if (source->kind == SourceKind::monitor) {
             std::cout << ",\"monitor\":" << index;
+        } else {
+            const auto kind = source->kind == SourceKind::camera ? "camera" :
+                              source->kind == SourceKind::window ? "window" : "region";
+            std::cout << ",\"source_kind\":\"" << kind << '"';
         }
         std::cout << ",\"width\":" << source->width << ",\"height\":" << source->height
                   << ",\"dxgi_rotation\":" << source->rotation << '}';
@@ -188,6 +193,77 @@ void watch(std::size_t monitor_index, Milliseconds duration, bool use_reader, bo
     }, [share] { return share; });
 }
 
+struct LiveOptions {
+    unsigned seconds = 0;
+    bool ocr = false;
+    bool share = false;
+};
+
+std::wstring wide_argument(int index) {
+    int count = 0;
+    const std::unique_ptr<wchar_t*, decltype(&LocalFree)> arguments(CommandLineToArgvW(GetCommandLineW(), &count), LocalFree);
+    if (!arguments || index >= count) {
+        throw std::runtime_error("Unable to read the command line");
+    }
+    return arguments.get()[index];
+}
+
+// Windows and cameras have no fixed duration in the session API, so the time limit lives in the stop check.
+template <typename Observe>
+void watch_live(const LiveOptions& options, Observe&& observe) {
+    if (!SetConsoleCtrlHandler(stop_handler, TRUE)) {
+        throw std::runtime_error("Unable to install the Ctrl+C handler");
+    }
+    std::mutex output;
+    VisualFeed feed;
+    open_visual_feed(feed, options.share);
+    const auto deadline = GetTickCount64() + static_cast<ULONGLONG>(options.seconds) * 1000;
+    const auto stop = [&] { return should_stop() || (options.seconds && GetTickCount64() >= deadline); };
+    observe(stop, [&](SessionUpdate update) {
+        const std::lock_guard lock(output);
+        if (auto* frame = std::get_if<VisualFrame>(&update)) {
+            feed.push(std::move(*frame));
+        } else {
+            if (std::holds_alternative<Disconnected>(update)) {
+                feed.clear();
+            }
+            print_update(update, 0);
+        }
+    }, [share = options.share] { return share; });
+}
+
+int list_windows() {
+    const auto windows = capturable_windows();
+    for (const auto& window : windows) {
+        std::cout << "{\"title\":";
+        write_json_text(std::cout, window.title);
+        std::cout << ",\"process_id\":" << window.process << "}\n";
+    }
+    return windows.empty() ? 1 : 0;
+}
+
+int list_cameras() {
+    const auto cameras = camera_devices();
+    for (std::size_t index = 0; index < cameras.size(); ++index) {
+        std::cout << "{\"index\":" << index << ",\"name\":";
+        write_json_text(std::cout, cameras[index].name);
+        std::cout << "}\n";
+    }
+    return cameras.empty() ? 1 : 0;
+}
+
+WindowTarget find_window(std::wstring text) {
+    CharLowerBuffW(text.data(), static_cast<DWORD>(text.size()));
+    for (auto& window : capturable_windows()) {
+        auto title = window.title;
+        CharLowerBuffW(title.data(), static_cast<DWORD>(title.size()));
+        if (title.find(text) != std::wstring::npos) {
+            return std::move(window);
+        }
+    }
+    throw std::invalid_argument("No visible window title contains that text. Run --list-windows.");
+}
+
 void watch_video(bool use_reader, VideoPlayback speed, bool share) {
     int count;
     const std::unique_ptr<wchar_t*, decltype(&LocalFree)> arguments(CommandLineToArgvW(GetCommandLineW(), &count), LocalFree);
@@ -282,16 +358,14 @@ void self_test_feed(std::string_view identifier = {}) {
     std::cin.get();
 }
 
-RegionPixels rendered_text(std::uint64_t id, const wchar_t* text) {
-    constexpr int width = 480;
-    constexpr int height = 96;
+RegionPixels rendered_text(std::uint64_t id, const wchar_t* text, int font_size = 48, int width = 480, int height = 96) {
     BITMAPINFO info{};
     info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
     void* bits = nullptr;
     const auto dc = CreateCompatibleDC(nullptr);
     const auto bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    const auto font = CreateFontW(-48, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                  CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    const auto font = CreateFontW(-font_size, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                  CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     if (!dc || !bitmap || !bits || !font) {
         throw std::runtime_error("Unable to draw the reader test image");
     }
@@ -343,11 +417,15 @@ void self_test_reader() {
     // Pixels that do not cover their region make Windows OCR reject the crop.
     expect(reader.enqueue({{1, 0, {0, 0, 64, 64}}, {}}), "The reader must accept the damaged crop");
     expect(reader.enqueue(rendered_text(2, L"WARNING 42")), "The reader must accept the valid crop");
+    // Letters about seven pixels tall, which Windows OCR misses at their original size.
+    expect(reader.enqueue(rendered_text(3, L"Retrying in 5s", 10, 220, 40)), "The reader must accept the small crop");
     std::unique_lock guard(lock);
-    changed.wait_for(guard, std::chrono::seconds(20), [&] { return !readings.empty() || unavailable; });
-    expect(!unavailable && readings.size() == 1 && readings[0].request.id == 2,
+    changed.wait_for(guard, std::chrono::seconds(20), [&] { return readings.size() >= 2 || unavailable; });
+    expect(!unavailable && !readings.empty() && readings[0].request.id == 2,
            "One rejected crop must not stop local reading for the rest of the session");
-    std::cout << "Reader recovery self-test passed.\n";
+    expect(readings.size() == 2 && readings[1].request.id == 3 && readings[1].text.find(L"Retrying") != std::wstring::npos,
+           "Small text must be read through an enlarged second pass");
+    std::cout << "Reader recovery and small text self-test passed.\n";
 }
 
 CameraImage test_scene(int dx, int dy, unsigned scene = 0) {
@@ -541,6 +619,30 @@ void self_test() {
         rejected = true;
     }
     expect(rejected, "An invalid zone must be rejected before any GPU copy");
+
+    // A 4K source reduced ten times: one-pixel lines every ten pixels must stay visible as a faint tone
+    // instead of vanishing between samples.
+    D3D11_TEXTURE2D_DESC wide = desc;
+    wide.Width = 3840;
+    wide.Height = 2160;
+    ComPtr<ID3D11Texture2D> lines;
+    ComPtr<ID3D11RenderTargetView> lines_target;
+    check(gpu.device->CreateTexture2D(&wide, nullptr, &lines), "Create line texture");
+    check(gpu.device->CreateRenderTargetView(lines.Get(), nullptr, &lines_target), "Create line target");
+    constexpr float black[]{0.0f, 0.0f, 0.0f, 1.0f};
+    constexpr float white[]{1.0f, 1.0f, 1.0f, 1.0f};
+    context->ClearRenderTargetView(lines_target.Get(), black);
+    std::vector<D3D11_RECT> columns;
+    for (int x = 0; x < 3840; x += 10) {
+        columns.push_back({x, 0, x + 1, 2160});
+    }
+    context->ClearView(lines_target.Get(), white, columns.data(), static_cast<UINT>(columns.size()));
+    TextureDelta wide_source(gpu);
+    wide_source.scan(lines.Get());
+    const auto reduced = sampler.sample(wide_source, 3000, DXGI_MODE_ROTATION_IDENTITY);
+    expect(reduced.width == 384 && reduced.height == 216 &&
+               std::ranges::all_of(reduced.rgb, [](std::uint8_t value) { return value >= 15 && value <= 40; }),
+           "Reducing a large source must average every pixel it covers");
     std::cout << "GPU self-test passed: brief flash, fast and slow motion, quiet scene, event memory and native detail.\n";
 }
 
@@ -605,32 +707,61 @@ int main(int argc, char** argv) {
             watch_video(use_reader, speed, share);
             return 0;
         }
-        if (mode == "--monitor" && argc >= 3) {
-            unsigned seconds = 0;
-            bool use_reader = false;
-            bool share = false;
+        const auto live_options = [&] {
+            LiveOptions options;
             for (int index = 3; index < argc; ++index) {
                 const std::string_view option = argv[index];
-                if (option == "--ocr" && !use_reader) {
-                    use_reader = true;
-                } else if (option == "--share-visual" && !share) {
-                    share = true;
-                } else if (option == "--seconds" && !seconds && index + 1 < argc) {
-                    seconds = number(argv[++index]);
-                    if (!seconds) {
+                if (option == "--ocr" && !options.ocr) {
+                    options.ocr = true;
+                } else if (option == "--share-visual" && !options.share) {
+                    options.share = true;
+                } else if (option == "--seconds" && !options.seconds && index + 1 < argc) {
+                    options.seconds = number(argv[++index]);
+                    if (!options.seconds) {
                         throw std::invalid_argument("--seconds must be positive");
                     }
                 } else {
                     throw std::invalid_argument("Unexpected option; use --help");
                 }
             }
-            const auto duration = seconds ? static_cast<Milliseconds>(seconds) * 1000
-                                          : std::numeric_limits<Milliseconds>::max();
-            watch(number(argv[2]), duration, use_reader, share);
+            return options;
+        };
+        if (mode == "--list-windows" && argc == 2) {
+            return list_windows();
+        }
+        if (mode == "--list-cameras" && argc == 2) {
+            return list_cameras();
+        }
+        if (mode == "--monitor" && argc >= 3) {
+            const auto options = live_options();
+            const auto duration = options.seconds ? static_cast<Milliseconds>(options.seconds) * 1000
+                                                  : std::numeric_limits<Milliseconds>::max();
+            watch(number(argv[2]), duration, options.ocr, options.share);
             return 0;
         }
-        std::cout << "Usage: neurovision --list | --monitor INDEX [--seconds N] [--ocr] [--share-visual]"
-                     " | --video PATH [--ocr] [--fast] [--share-visual]\n";
+        if (mode == "--window" && argc >= 3) {
+            const auto options = live_options();
+            const ScopedTarget target{find_window(wide_argument(2))};
+            watch_live(options, [&](const auto& stop, const auto& sink, const auto& share) {
+                observe_scoped(target, options.ocr, stop, sink, share);
+            });
+            return 0;
+        }
+        if (mode == "--camera" && argc >= 3) {
+            const auto options = live_options();
+            const auto cameras = camera_devices();
+            const auto index = number(argv[2]);
+            if (index >= cameras.size()) {
+                throw std::invalid_argument("Camera unavailable. Run --list-cameras to find a camera.");
+            }
+            watch_live(options, [&](const auto& stop, const auto& sink, const auto& share) {
+                observe_camera(cameras[index], options.ocr, stop, sink, share);
+            });
+            return 0;
+        }
+        std::cout << "Usage: neurovision --list | --list-windows | --list-cameras\n"
+                     "       --monitor INDEX | --window TITLE_TEXT | --camera INDEX  [--seconds N] [--ocr] [--share-visual]\n"
+                     "       --video PATH [--ocr] [--fast] [--share-visual]\n";
         return mode == "--help" ? 0 : 2;
     } catch (const std::exception& error) {
         std::cerr << "NeuroVision: " << error.what() << '\n';

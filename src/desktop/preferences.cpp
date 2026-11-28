@@ -15,7 +15,26 @@ std::filesystem::path preferences_path() {
     const auto length = GetModuleFileNameW(nullptr, filename.data(), executable_path_capacity);
     if (length == 0 || length >= filename.size()) return {};
     filename.resize(length);
-    return std::filesystem::path(filename).parent_path() / settings_file;
+    return preferences_path_for(std::filesystem::path(filename).parent_path());
+}
+
+std::filesystem::path preferences_path_for(const std::filesystem::path& folder) {
+    // A portable copy keeps its settings beside the executable. Under Program Files a 64-bit process gets no
+    // file virtualization, so the choice would be lost on every launch; the user profile keeps it instead.
+    const auto probe = folder / (L".neurovision-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
+    const auto handle = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                    FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(handle);
+        return folder / settings_file;
+    }
+    wchar_t local[MAX_PATH]{};
+    const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return {};
+    const auto profile = std::filesystem::path(local) / L"NeuroVision";
+    std::error_code error;
+    std::filesystem::create_directories(profile, error);
+    return error ? std::filesystem::path{} : profile / settings_file;
 }
 
 Language system_ui_language(LANGID language) {

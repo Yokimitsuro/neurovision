@@ -70,7 +70,7 @@ TOOLS = [
 ]
 
 
-def kernel_functions():
+def load_kernel_functions():
     library = ctypes.WinDLL("kernel32", use_last_error=True)
     definitions = {
         "OpenFileMappingW": (wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR),
@@ -93,7 +93,18 @@ def unavailable(message):
     return {"available": False, "state": "unavailable", "message": message}
 
 
-def read_mapping(name, capacity):
+_kernel = None
+
+
+def kernel_functions():
+    global _kernel
+    if _kernel is None:
+        _kernel = load_kernel_functions()
+    return _kernel
+
+
+def read_mapping(name, capacity, parse=None):
+    """Copy a feed payload, or let `parse(address, length)` read only what it needs while the feed is locked."""
     if sys.platform != "win32":
         return None
     kernel = kernel_functions()
@@ -122,6 +133,8 @@ def read_mapping(name, capacity):
                     magic, length, active = HEADER.unpack(ctypes.string_at(view, HEADER.size))
                     if magic != b"NVF1" or active != 1 or not 0 < length <= capacity - HEADER.size:
                         return None
+                    if parse is not None:
+                        return parse(view + HEADER.size, length)
                     return ctypes.string_at(view + HEADER.size, length)
                 finally:
                     kernel.ReleaseMutex(mutex)
@@ -169,6 +182,25 @@ def read_visual(suffix=""):
     if position != len(payload):
         return None
     return session_id, bool(live), frames
+
+
+def visual_tip(suffix=""):
+    """Return the session, live flag and newest frame sequence without copying any pixels."""
+    def parse(address, length):
+        if length < VISUAL_HEADER.size:
+            return None
+        session_id, count, live = VISUAL_HEADER.unpack(ctypes.string_at(address, VISUAL_HEADER.size))
+        if count > 12 or live not in (0, 1):
+            return None
+        position, sequence = VISUAL_HEADER.size, 0
+        for _ in range(count):
+            if position + FRAME_HEADER.size > length:
+                return None
+            sequence, _, width, height, _ = FRAME_HEADER.unpack(ctypes.string_at(address + position, FRAME_HEADER.size))
+            position += FRAME_HEADER.size + width * height * 3
+        return session_id, bool(live), sequence
+
+    return read_mapping(VISUAL_MAPPING + suffix, VISUAL_MAPPING_SIZE, parse)
 
 
 def detail_images(payload, start, before, after, left, top, width, height, rotation):
@@ -365,13 +397,24 @@ class Server:
 
 
 def write_message(message):
-    sys.stdout.buffer.write((json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+    try:
+        data = (json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    except UnicodeEncodeError:
+        # A client can send lone surrogates, which UTF-8 cannot carry; ASCII escapes keep the JSON valid.
+        data = (json.dumps(message, separators=(",", ":")) + "\n").encode("ascii")
+    sys.stdout.buffer.write(data)
     sys.stdout.buffer.flush()
 
 
 def stream(raw=False):
     last_session, last_sequence = None, 0
-    while (snapshot := read_visual()) is not None:
+    while True:
+        tip = visual_tip()
+        if tip is not None and tip[0] == last_session and tip[1] and tip[2] <= last_sequence:
+            time.sleep(.06)  # Nothing new: skip copying the whole buffer.
+            continue
+        if (snapshot := read_visual()) is None:
+            break
         session_id, live, images = snapshot
         if session_id != last_session:
             last_session, last_sequence = session_id, 0
@@ -411,13 +454,19 @@ def main():
         return 2
     server = Server()
     for raw in sys.stdin.buffer:
+        if not raw.strip():
+            continue
         try:
             request = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except (ValueError, RecursionError):  # Also oversized numbers and extreme nesting.
             write_message(rpc_error(None, -32700, "Parse error"))
             continue
-        if (response := server.reply(request)) is not None:
-            write_message(response)
+        try:
+            if (response := server.reply(request)) is not None:
+                write_message(response)
+        except (ValueError, RecursionError):
+            # A request whose id cannot be written back must not end the server for the client.
+            write_message(rpc_error(None, -32600, "Invalid Request"))
     return 0
 
 
